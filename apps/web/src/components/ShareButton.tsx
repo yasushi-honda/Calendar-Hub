@@ -34,7 +34,7 @@ export function ShareButton({ path, title }: { path: string; title: string }) {
         <span aria-live="polite">{copied ? 'URLをコピーしました' : 'このページを共有'}</span>
       </button>
       {manualUrl && (
-        <label style={s.manual}>
+        <label role="alert" style={s.manual}>
           コピーできませんでした。下の URL を選択してコピーしてください
           <input
             readOnly

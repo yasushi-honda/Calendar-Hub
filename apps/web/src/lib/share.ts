@@ -16,8 +16,11 @@ export async function shareUrl(
       await env.share(data);
       return 'shared';
     } catch (err) {
-      // 共有メニューを閉じただけなら何もしない。それ以外の失敗はコピーに切り替える
-      if (err instanceof Error && err.name === 'AbortError') return 'cancelled';
+      // 閉じた(AbortError)か、二度押しで既に開いている(InvalidStateError)なら何もしない。
+      // それ以外の失敗はコピーに切り替える
+      if (err instanceof Error && ['AbortError', 'InvalidStateError'].includes(err.name)) {
+        return 'cancelled';
+      }
     }
   }
   if (!env.writeText) return 'failed';

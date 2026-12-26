@@ -21,6 +21,7 @@ export function ShareButton({ path, title }: { path: string; title: string }) {
         writeText: navigator.clipboard?.writeText.bind(navigator.clipboard),
       },
     );
+    if (result === 'cancelled') return;
     clearTimeout(timer.current);
     setManualUrl(result === 'failed' ? url : null);
     setCopied(result === 'copied');
@@ -40,6 +41,8 @@ export function ShareButton({ path, title }: { path: string; title: string }) {
             readOnly
             value={manualUrl}
             onFocus={(e) => e.currentTarget.select()}
+            // Safari はクリックでフォーカス時の全選択が解除されるため、クリックでも選択する
+            onClick={(e) => e.currentTarget.select()}
             style={s.input}
           />
         </label>
@@ -80,6 +83,7 @@ const s: Record<string, React.CSSProperties> = {
     border: '1px solid var(--color-border)',
     borderRadius: '8px',
     color: 'var(--color-text)',
-    fontSize: '12px',
+    // 16px 未満だと iOS Safari がフォーカス時に画面を拡大する
+    fontSize: '16px',
   },
 };

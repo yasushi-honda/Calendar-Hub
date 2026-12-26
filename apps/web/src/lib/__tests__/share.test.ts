@@ -39,6 +39,13 @@ describe('shareUrl', () => {
     expect(e.writeText).not.toHaveBeenCalled();
   });
 
+  it('should not copy when a share sheet is already open', async () => {
+    const busy = Object.assign(new Error('busy'), { name: 'InvalidStateError' });
+    const e = env({ share: vi.fn().mockRejectedValue(busy) });
+    await expect(shareUrl(data, e)).resolves.toBe('cancelled');
+    expect(e.writeText).not.toHaveBeenCalled();
+  });
+
   it('should fall back to copying when sharing fails', async () => {
     const e = env({ share: vi.fn().mockRejectedValue(new Error('NotAllowedError')) });
     await expect(shareUrl(data, e)).resolves.toBe('copied');

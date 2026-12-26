@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import { publicGet, publicPost } from '../../../lib/public-api';
 import { reconcileSelectedDate } from '../../../lib/date-nav';
 import { useDateArrowNav } from '../../../lib/use-date-arrow-nav';
+import { ShareButton } from '../../../components/ShareButton';
 import type {
   PublicBookingLinkInfo,
   BookingSlot,
@@ -306,6 +307,8 @@ export function BookContent() {
           </div>
 
           {linkInfo.description && <p style={s.description}>{linkInfo.description}</p>}
+
+          <ShareButton path={`/book/${linkId}`} title={linkInfo.title} />
 
           <div style={s.divider} />
 

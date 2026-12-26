@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import { publicGet, publicPost } from '../../../lib/public-api';
 import { reconcileSelectedDate } from '../../../lib/date-nav';
 import { useDateArrowNav } from '../../../lib/use-date-arrow-nav';
+import { ShareButton } from '../../../components/ShareButton';
 import type {
   PublicBookingMirrorLinkInfo,
   BookingMirrorSlot,
@@ -315,6 +316,8 @@ export function BookMirrorContent() {
               {linkInfo.description}
             </p>
           )}
+
+          <ShareButton path={`/book-mirror/${linkId}`} title={linkInfo.title} />
 
           <div className="book-divider" style={s.divider} />
 

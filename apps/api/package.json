@@ -18,7 +18,7 @@
     "@hono/node-server": "^2.1.9",
     "firebase-admin": "^13.7.0",
     "googleapis": "^171.4.0",
-    "hono": "^4.13.19",
+    "hono": "^4.13.26",
     "nanoid": "^5.1.16"
   },
   "devDependencies": {

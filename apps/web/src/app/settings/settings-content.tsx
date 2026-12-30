@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { signOut } from 'firebase/auth';
 import { auth } from '../../lib/firebase';
@@ -22,20 +22,44 @@ export function SettingsContent() {
   const [ttPassword, setTtPassword] = useState('');
   const [ttConnecting, setTtConnecting] = useState(false);
 
+  const googleCallback = useRef<{ code: string; state: string } | null>(null);
+
   useEffect(() => {
-    const success = searchParams.get('success');
     const error = searchParams.get('error');
-    const email = searchParams.get('email');
-    if (success === 'connected' && email) setMessage(`${email} を連携しました`);
-    else if (error) setMessage(`エラー: ${error}`);
+    if (error) setMessage(`エラー: ${error}`);
   }, [searchParams]);
+
+  // Google から戻った code は、履歴に残さないようすぐ URL から消す
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const code = params.get('google_code');
+    const state = params.get('state');
+    if (!code || !state) return;
+    googleCallback.current = { code, state };
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
 
   useEffect(() => {
     if (user) {
       loadAccounts();
       loadNotificationSettings();
+      completeGoogleConnect();
     }
   }, [user]);
+
+  const completeGoogleConnect = async () => {
+    const pending = googleCallback.current;
+    if (!pending) return;
+    googleCallback.current = null;
+    try {
+      const data = await apiPost<{ email: string }>('/api/auth/connect/google/complete', pending);
+      setMessage(`${data.email} を連携しました`);
+      await loadAccounts();
+    } catch (err) {
+      console.error('Failed to complete Google connect:', err);
+      setMessage('エラー: Googleアカウントを連携できませんでした。もう一度お試しください');
+    }
+  };
 
   const loadAccounts = async () => {
     try {

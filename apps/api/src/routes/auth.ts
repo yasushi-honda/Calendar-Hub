@@ -86,9 +86,9 @@ authRoutes.get('/callback/google', async (c) => {
 // Google OAuth の完了: 連携を始めた本人がログインしている場合だけ保存する
 authRoutes.post('/connect/google/complete', requireAuth, async (c) => {
   const user = c.get('user');
-  const { code, state } = await c.req
-    .json<{ code?: unknown; state?: unknown }>()
-    .catch(() => ({ code: undefined, state: undefined }));
+  // 本文が JSON でない場合と null の場合も、下の入力チェックで 400 にする
+  const body: { code?: unknown; state?: unknown } | null = await c.req.json().catch(() => null);
+  const { code, state } = body ?? {};
 
   if (
     typeof code !== 'string' ||

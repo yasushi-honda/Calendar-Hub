@@ -120,7 +120,7 @@ describe('POST /connect/google/complete', () => {
     expect(saveConnectedAccount).not.toHaveBeenCalled();
   });
 
-  it.each([{}, { code: 'c' }, { code: '', state: STATE }, { code: 'c', state: 'a/b' }])(
+  it.each([{}, { code: 'c' }, { code: '', state: STATE }, { code: 'c', state: 'a/b' }, null])(
     '不正な入力 %j は 400',
     async (body) => {
       expect((await complete('owner', body)).status).toBe(400);

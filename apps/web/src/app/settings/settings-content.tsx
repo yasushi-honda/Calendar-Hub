@@ -41,9 +41,10 @@ export function SettingsContent() {
 
   useEffect(() => {
     if (user) {
-      loadAccounts();
+      // 連携の完了待ちがあるときは、完了後に一覧を読む (先に読むと、遅れた古い応答で上書きされうる)
+      if (googleCallback.current) completeGoogleConnect();
+      else loadAccounts();
       loadNotificationSettings();
-      completeGoogleConnect();
     }
   }, [user]);
 
@@ -54,11 +55,11 @@ export function SettingsContent() {
     try {
       const data = await apiPost<{ email: string }>('/api/auth/connect/google/complete', pending);
       setMessage(`${data.email} を連携しました`);
-      await loadAccounts();
     } catch (err) {
       console.error('Failed to complete Google connect:', err);
       setMessage('エラー: Googleアカウントを連携できませんでした。もう一度お試しください');
     }
+    await loadAccounts();
   };
 
   const loadAccounts = async () => {

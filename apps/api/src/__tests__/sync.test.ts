@@ -3,6 +3,7 @@ import {
   buildSyncActions,
   executeSyncActions,
   computeSyncGap,
+  fetchTimeTreeEvents,
   shouldAcquireSyncLease,
   SYNC_LEASE_STALE_MS,
 } from '../lib/timetree-google-sync.js';
@@ -711,5 +712,33 @@ describe('Sync Logic', () => {
       });
       expect(elapsed).toBe(true);
     });
+  });
+});
+
+describe('fetchTimeTreeEvents', () => {
+  const range = [new Date('2026-03-01T00:00:00Z'), new Date('2026-04-01T00:00:00Z')] as const;
+  const event = { originalId: 'tt-1' } as CalendarEvent;
+  const adapter = (listEvents: CalendarAdapter['listEvents']) =>
+    ({
+      listCalendars: vi.fn().mockResolvedValue([{ id: 'a' }, { id: 'b' }]),
+      listEvents,
+    }) as unknown as CalendarAdapter;
+
+  it('全カレンダーの予定をまとめて返す', async () => {
+    const listEvents = vi.fn().mockResolvedValue([event]);
+
+    await expect(fetchTimeTreeEvents(adapter(listEvents), ...range)).resolves.toHaveLength(2);
+  });
+
+  // 一部だけの結果を返すと、欠けた予定が「削除された」と判定され Google 側が消える
+  it('1つでも取得に失敗したら、部分的な結果を返さず失敗する', async () => {
+    const listEvents = vi
+      .fn()
+      .mockResolvedValueOnce([event])
+      .mockRejectedValueOnce(new Error('TimeTree listEvents failed: 500'));
+
+    await expect(fetchTimeTreeEvents(adapter(listEvents), ...range)).rejects.toThrow(
+      'TimeTree listEvents failed: 500',
+    );
   });
 });

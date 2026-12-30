@@ -121,6 +121,8 @@ export async function fetchTimeTreeEvents(
       allEvents.push(...events);
     } catch (err) {
       console.error(`Failed to fetch TimeTree calendar ${cal.id}:`, err);
+      // 部分的な結果で差分を取ると、欠けた予定が Google 側から削除される。この回の同期全体を失敗させる
+      throw err;
     }
   }
 

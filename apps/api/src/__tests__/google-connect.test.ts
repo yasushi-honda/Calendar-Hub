@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const states = new Map<string, Record<string, unknown>>();
 const saveConnectedAccount = vi.fn();
 const exchangeCode = vi.fn();
+const updateDoc = vi.fn();
 
 vi.mock('../lib/firebase-admin.js', () => {
   const ref = (id: string) => ({
@@ -13,7 +14,7 @@ vi.mock('../lib/firebase-admin.js', () => {
       return { exists: data !== undefined, data: () => data };
     },
     delete: async () => void states.delete(id),
-    update: async () => {},
+    update: async (data: unknown) => updateDoc(id, data),
   });
   return {
     getDb: () => ({
@@ -60,6 +61,7 @@ beforeEach(() => {
   states.clear();
   states.set(STATE, { userId: 'owner', expiresAt: new Date(Date.now() + 60_000) });
   saveConnectedAccount.mockReset();
+  updateDoc.mockReset();
   exchangeCode.mockReset().mockResolvedValue({ access_token: 'a', refresh_token: 'r' });
 });
 
@@ -94,6 +96,17 @@ describe('POST /connect/google/complete', () => {
       'someone@example.com',
       'r',
       [],
+    );
+  });
+
+  it('メインアカウントが未設定なら、連携したアカウントを設定する', async () => {
+    states.set('owner', { primaryGoogleAccountId: null });
+
+    await complete('owner');
+
+    expect(updateDoc).toHaveBeenCalledWith(
+      'owner',
+      expect.objectContaining({ primaryGoogleAccountId: 'google_someone_example_com' }),
     );
   });
 

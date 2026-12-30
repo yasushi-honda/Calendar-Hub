@@ -64,10 +64,12 @@ authRoutes.get('/callback/google', async (c) => {
   const error = c.req.query('error');
 
   if (error) {
+    console.warn('OAuth callback returned error:', JSON.stringify(error.slice(0, 100)));
     return c.redirect(`${getFrontendUrl()}/settings?error=${encodeURIComponent(error)}`);
   }
 
   if (!code || !state) {
+    console.warn('OAuth callback rejected: missing params');
     return c.redirect(`${getFrontendUrl()}/settings?error=missing_params`);
   }
 
@@ -75,6 +77,7 @@ authRoutes.get('/callback/google', async (c) => {
     !STATE_PATTERN.test(state) ||
     !(await getDb().collection('oauthStates').doc(state).get()).exists
   ) {
+    console.warn('OAuth callback rejected: unknown state');
     return c.redirect(`${getFrontendUrl()}/settings?error=invalid_state`);
   }
 
@@ -99,7 +102,9 @@ authRoutes.post('/connect/google/complete', requireAuth, async (c) => {
     return c.json({ error: 'code and state are required' }, 400);
   }
 
-  if (!(await consumeOAuthState(state, user.uid))) {
+  const rejected = await consumeOAuthState(state, user.uid);
+  if (rejected) {
+    console.warn(`OAuth complete rejected: ${rejected} uid=${user.uid}`);
     return c.json({ error: 'Invalid or expired state' }, 403);
   }
 
@@ -107,6 +112,7 @@ authRoutes.post('/connect/google/complete', requireAuth, async (c) => {
     const tokens = await exchangeCode(code);
 
     if (!tokens.refresh_token) {
+      console.warn(`OAuth complete failed: no refresh token uid=${user.uid}`);
       return c.json({ error: 'no_refresh_token' }, 400);
     }
 
@@ -141,17 +147,18 @@ authRoutes.post('/connect/google/complete', requireAuth, async (c) => {
   }
 });
 
-/** state を1回だけ使う。発行したユーザー以外や期限切れなら false (いずれの場合も削除する) */
-async function consumeOAuthState(state: string, uid: string): Promise<boolean> {
+/** state を1回だけ使う。使えない場合は理由を返す (見つかった state はいずれの場合も削除する) */
+async function consumeOAuthState(state: string, uid: string): Promise<string | null> {
   const db = getDb();
   const ref = db.collection('oauthStates').doc(state);
   return db.runTransaction(async (tx) => {
     const doc = await tx.get(ref);
-    if (!doc.exists) return false;
+    if (!doc.exists) return 'unknown state';
     tx.delete(ref);
     const data = doc.data()!;
+    if (data.userId !== uid) return 'user mismatch';
     const expiresAt = data.expiresAt?.toDate?.() ?? new Date(data.expiresAt);
-    return data.userId === uid && expiresAt >= new Date();
+    return expiresAt >= new Date() ? null : 'expired state';
   });
 }
 

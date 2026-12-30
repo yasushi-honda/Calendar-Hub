@@ -10,6 +10,19 @@ import { PageShell, PageLoading } from '../../components/PageShell';
 import type { ConnectedAccountPublic, NotificationSettings } from '@calendar-hub/shared';
 
 export function SettingsContent() {
+  const googleCallback = useRef<{ code: string; state: string } | null>(null);
+
+  // Google から戻った code は、履歴に残さないようすぐ URL から消す。
+  // useRequireAuth より前に置く (後だと replaceState が /login への遷移を打ち消しうる)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const code = params.get('google_code');
+    const state = params.get('state');
+    if (!code || !state) return;
+    googleCallback.current = { code, state };
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
+
   const { user, loading } = useRequireAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -22,22 +35,10 @@ export function SettingsContent() {
   const [ttPassword, setTtPassword] = useState('');
   const [ttConnecting, setTtConnecting] = useState(false);
 
-  const googleCallback = useRef<{ code: string; state: string } | null>(null);
-
   useEffect(() => {
     const error = searchParams.get('error');
     if (error) setMessage(`エラー: ${error}`);
   }, [searchParams]);
-
-  // Google から戻った code は、履歴に残さないようすぐ URL から消す
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const code = params.get('google_code');
-    const state = params.get('state');
-    if (!code || !state) return;
-    googleCallback.current = { code, state };
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  }, []);
 
   useEffect(() => {
     if (user) {

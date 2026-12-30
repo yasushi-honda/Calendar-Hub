@@ -19,8 +19,15 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   }
 
   async listCalendars(): Promise<Calendar[]> {
-    const res = await this.calendar.calendarList.list();
-    return (res.data.items ?? []).map((item) => ({
+    const items: calendar_v3.Schema$CalendarListEntry[] = [];
+    let pageToken: string | undefined;
+    do {
+      const res = await this.calendar.calendarList.list({ pageToken });
+      items.push(...(res.data.items ?? []));
+      pageToken = res.data.nextPageToken ?? undefined;
+    } while (pageToken);
+
+    return items.map((item) => ({
       id: item.id!,
       name: item.summary ?? '',
       description: item.description ?? undefined,
@@ -32,16 +39,24 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   }
 
   async listEvents(calendarId: string, timeMin: Date, timeMax: Date): Promise<CalendarEvent[]> {
-    const res = await this.calendar.events.list({
-      calendarId,
-      timeMin: timeMin.toISOString(),
-      timeMax: timeMax.toISOString(),
-      singleEvents: true,
-      orderBy: 'startTime',
-      maxResults: 2500,
-    });
+    // 件数が上限に満たないページや空のページでも、続きがあることがある
+    const items: calendar_v3.Schema$Event[] = [];
+    let pageToken: string | undefined;
+    do {
+      const res = await this.calendar.events.list({
+        calendarId,
+        timeMin: timeMin.toISOString(),
+        timeMax: timeMax.toISOString(),
+        singleEvents: true,
+        orderBy: 'startTime',
+        maxResults: 2500,
+        pageToken,
+      });
+      items.push(...(res.data.items ?? []));
+      pageToken = res.data.nextPageToken ?? undefined;
+    } while (pageToken);
 
-    return (res.data.items ?? []).map((item) => this.toCalendarEvent(item, calendarId));
+    return items.map((item) => this.toCalendarEvent(item, calendarId));
   }
 
   async createEvent(

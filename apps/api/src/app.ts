@@ -12,11 +12,15 @@ import { publicBookingRoutes } from './routes/public-booking.js';
 import { publicBookingMirrorRoutes } from './routes/public-booking-mirror.js';
 import { syncRoutes } from './routes/sync.js';
 import { rateLimit } from './middleware/rate-limit.js';
+import { redactOAuthQuery } from './lib/redact-log.js';
 import type { AppEnv } from './types.js';
 
 export const app = new Hono<AppEnv>();
 
-app.use('*', logger());
+app.use(
+  '*',
+  logger((message) => console.log(redactOAuthQuery(message))),
+);
 
 // 公開APIには緩いCORS（認証不要のため。先に登録して優先させる）
 app.use(

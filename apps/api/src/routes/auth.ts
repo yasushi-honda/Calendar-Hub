@@ -13,6 +13,9 @@ import { getDb } from '../lib/firebase-admin.js';
 
 export const authRoutes = new Hono<AppEnv>();
 
+// connect/google で発行する形式 (32 バイトの hex)
+const STATE_PATTERN = /^[0-9a-f]{64}$/;
+
 // ユーザー初回ログイン時にFirestoreにユーザードキュメント作成
 authRoutes.post('/init', requireAuth, async (c) => {
   const user = c.get('user');
@@ -53,48 +56,70 @@ authRoutes.get('/connect/google', requireAuth, async (c) => {
 });
 
 // Google OAuth callback
+// ここでは保存しない。state を発行したユーザーと、今このブラウザでログインしているユーザーが
+// 同じとは限らない (他人が発行した URL で同意させられる) ため、保存は complete で行う。
 authRoutes.get('/callback/google', async (c) => {
   const code = c.req.query('code');
   const state = c.req.query('state');
   const error = c.req.query('error');
 
   if (error) {
+    console.warn('OAuth callback returned error:', JSON.stringify(error.slice(0, 100)));
     return c.redirect(`${getFrontendUrl()}/settings?error=${encodeURIComponent(error)}`);
   }
 
   if (!code || !state) {
+    console.warn('OAuth callback rejected: missing params');
     return c.redirect(`${getFrontendUrl()}/settings?error=missing_params`);
   }
 
-  const db = getDb();
-  const stateRef = db.collection('oauthStates').doc(state);
-  const stateDoc = await stateRef.get();
-
-  if (!stateDoc.exists) {
+  if (
+    !STATE_PATTERN.test(state) ||
+    !(await getDb().collection('oauthStates').doc(state).get()).exists
+  ) {
+    console.warn('OAuth callback rejected: unknown state');
     return c.redirect(`${getFrontendUrl()}/settings?error=invalid_state`);
   }
 
-  const pending = stateDoc.data()!;
-  const expiresAt = pending.expiresAt?.toDate?.() ?? new Date(pending.expiresAt);
-  if (expiresAt < new Date()) {
-    await stateRef.delete();
-    return c.redirect(`${getFrontendUrl()}/settings?error=expired_state`);
+  // fragment はサーバーへ送られないので、遷移先のログに code が残らない
+  const fragment = new URLSearchParams({ google_code: code, state });
+  return c.redirect(`${getFrontendUrl()}/settings#${fragment}`);
+});
+
+// Google OAuth の完了: 連携を始めた本人がログインしている場合だけ保存する
+authRoutes.post('/connect/google/complete', requireAuth, async (c) => {
+  const user = c.get('user');
+  // 本文が JSON でない場合と null の場合も、下の入力チェックで 400 にする
+  const body: { code?: unknown; state?: unknown } | null = await c.req.json().catch(() => null);
+  const { code, state } = body ?? {};
+
+  if (
+    typeof code !== 'string' ||
+    !code ||
+    typeof state !== 'string' ||
+    !STATE_PATTERN.test(state)
+  ) {
+    return c.json({ error: 'code and state are required' }, 400);
   }
 
-  // 1回限り使用: 即座に削除
-  await stateRef.delete();
+  const rejected = await consumeOAuthState(state, user.uid);
+  if (rejected) {
+    console.warn(`OAuth complete rejected: ${rejected} uid=${user.uid}`);
+    return c.json({ error: 'Invalid or expired state' }, 403);
+  }
 
   try {
     const tokens = await exchangeCode(code);
 
     if (!tokens.refresh_token) {
-      return c.redirect(`${getFrontendUrl()}/settings?error=no_refresh_token`);
+      console.warn(`OAuth complete failed: no refresh token uid=${user.uid}`);
+      return c.json({ error: 'no_refresh_token' }, 400);
     }
 
     const userInfo = await getGoogleUserInfo(tokens.access_token!);
 
     await saveConnectedAccount(
-      pending.userId,
+      user.uid,
       'google',
       userInfo.email,
       tokens.refresh_token,
@@ -103,25 +128,39 @@ authRoutes.get('/callback/google', async (c) => {
 
     // メインアカウントが未設定なら設定
     const db = getDb();
-    const userDoc = await db.collection('users').doc(pending.userId).get();
+    const userDoc = await db.collection('users').doc(user.uid).get();
     if (userDoc.exists && !userDoc.data()?.primaryGoogleAccountId) {
       await db
         .collection('users')
-        .doc(pending.userId)
+        .doc(user.uid)
         .update({
           primaryGoogleAccountId: `google_${userInfo.email.replace(/[^a-zA-Z0-9]/g, '_')}`,
           updatedAt: FieldValue.serverTimestamp(),
         });
     }
 
-    return c.redirect(
-      `${getFrontendUrl()}/settings?success=connected&email=${encodeURIComponent(userInfo.email)}`,
-    );
+    return c.json({ email: userInfo.email });
   } catch (err) {
-    console.error('OAuth callback error:', err);
-    return c.redirect(`${getFrontendUrl()}/settings?error=token_exchange_failed`);
+    // 例外オブジェクト全体は出さない (リクエスト本文に code や client secret を含むことがある)
+    console.error('OAuth complete error:', err instanceof Error ? err.message : 'unknown');
+    return c.json({ error: 'token_exchange_failed' }, 502);
   }
 });
+
+/** state を1回だけ使う。使えない場合は理由を返す (見つかった state はいずれの場合も削除する) */
+async function consumeOAuthState(state: string, uid: string): Promise<string | null> {
+  const db = getDb();
+  const ref = db.collection('oauthStates').doc(state);
+  return db.runTransaction(async (tx) => {
+    const doc = await tx.get(ref);
+    if (!doc.exists) return 'unknown state';
+    tx.delete(ref);
+    const data = doc.data()!;
+    if (data.userId !== uid) return 'user mismatch';
+    const expiresAt = data.expiresAt?.toDate?.() ?? new Date(data.expiresAt);
+    return expiresAt >= new Date() ? null : 'expired state';
+  });
+}
 
 // 連携アカウント一覧
 authRoutes.get('/accounts', requireAuth, async (c) => {

@@ -63,12 +63,19 @@ export function expandRecurringEvent(
     }
   }
 
-  const occurrences = rruleSet.between(floatingTimeMin, floatingTimeMax, true);
+  // 範囲の開始より前に始まり、まだ終わっていない回も対象にするため、duration の分だけ遡って展開する
+  const occurrences = rruleSet.between(
+    new Date(floatingTimeMin.getTime() - durationMs),
+    floatingTimeMax,
+    true,
+  );
 
-  return occurrences.map((floating) => {
-    const start = fromFloatingJst(floating);
-    return { start, end: new Date(start.getTime() + durationMs) };
-  });
+  return occurrences
+    .map((floating) => {
+      const start = fromFloatingJst(floating);
+      return { start, end: new Date(start.getTime() + durationMs) };
+    })
+    .filter(({ start, end }) => start >= timeMin || end > timeMin);
 }
 
 /**

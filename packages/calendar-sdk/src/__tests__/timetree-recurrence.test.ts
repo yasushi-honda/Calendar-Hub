@@ -334,3 +334,39 @@ describe('instanceDateSuffix', () => {
     expect(instanceDateSuffix(newCorrectInstance, true)).toBe('_R20260503');
   });
 });
+
+describe('expandRecurringEvent: 取得範囲の開始より前に始まった回', () => {
+  // 毎日 09:00-12:00 JST
+  const masterStart = new Date('2026-03-02T00:00:00Z');
+  const masterEnd = new Date('2026-03-02T03:00:00Z');
+  const expand = (min: string, max: string) =>
+    expandRecurringEvent(
+      ['RRULE:FREQ=DAILY'],
+      masterStart,
+      masterEnd,
+      new Date(min),
+      new Date(max),
+    ).map((i) => i.start.toISOString());
+
+  it('範囲の開始時点で進行中の回を含める (予約直前の再確認で使う)', () => {
+    expect(expand('2026-03-10T01:00:00Z', '2026-03-10T02:00:00Z')).toEqual([
+      '2026-03-10T00:00:00.000Z',
+    ]);
+  });
+
+  it('範囲の開始ちょうどに終わる回は含めない', () => {
+    expect(expand('2026-03-10T03:00:00Z', '2026-03-10T04:00:00Z')).toEqual([]);
+  });
+
+  it('日をまたいで続いている回を含める', () => {
+    const result = expandRecurringEvent(
+      ['RRULE:FREQ=WEEKLY'],
+      new Date('2026-03-02T00:00:00Z'),
+      new Date('2026-03-05T00:00:00Z'),
+      new Date('2026-03-11T00:00:00Z'),
+      new Date('2026-03-11T01:00:00Z'),
+    );
+
+    expect(result.map((i) => i.start.toISOString())).toEqual(['2026-03-09T00:00:00.000Z']);
+  });
+});

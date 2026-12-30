@@ -77,8 +77,9 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     const isAllDay = !item.start?.dateTime;
     const startStr = isAllDay ? (item.start?.date ?? '') : (item.start?.dateTime ?? '');
     const endStr = isAllDay ? (item.end?.date ?? '') : (item.end?.dateTime ?? '');
-    const start = isAllDay ? new Date(startStr + 'T00:00:00') : new Date(startStr);
-    const end = isAllDay ? new Date(endStr + 'T00:00:00') : new Date(endStr);
+    // 終日予定の date には時刻がない。実行環境の TZ (本番は UTC) に依存させず JST の 0:00 とする
+    const start = new Date(isAllDay ? `${startStr}T00:00:00+09:00` : startStr);
+    const end = new Date(isAllDay ? `${endStr}T00:00:00+09:00` : endStr);
 
     return {
       id: `google_${item.id}`,

@@ -419,7 +419,11 @@ function createCalendarEventAsync(
         isAllDay: false,
       });
       const db = getDb();
-      await db.collection('bookings').doc(bookingId).update({ calendarEventId: event.id });
+      await db.collection('bookings').doc(bookingId).update({
+        calendarEventId: event.id,
+        calendarEventAccountId: link.accountIdForEvent,
+        calendarEventCalendarId: link.calendarIdForEvent,
+      });
     } catch (err) {
       console.error(`Failed to create calendar event for booking ${bookingId}:`, err);
     }

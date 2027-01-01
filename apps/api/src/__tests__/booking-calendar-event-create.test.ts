@@ -1,0 +1,78 @@
+import { describe, it, expect, vi } from 'vitest';
+import { Hono } from 'hono';
+
+const update = vi.fn();
+const createEvent = vi.fn().mockResolvedValue({ id: 'google_evt1', originalId: 'evt1' });
+
+vi.mock('../lib/adapter-factory.js', () => ({
+  createAdapter: vi.fn(async () => ({ createEvent })),
+}));
+vi.mock('../lib/token-store.js', () => ({
+  listConnectedAccounts: vi.fn(async () => []),
+  getRefreshToken: vi.fn(),
+}));
+vi.mock('../lib/booking-events.js', () => ({
+  OVERLAP_LOOKBACK_MS: 0,
+  getConfirmedBookingEventsForOwner: vi.fn(async () => []),
+  hasOverlappingEvent: () => false,
+}));
+vi.mock('../lib/owner-display-name.js', () => ({ pickOwnerDisplayName: () => 'owner' }));
+
+const link = {
+  ownerUid: 'owner1',
+  title: '打ち合わせ',
+  status: 'active',
+  durationMinutes: 60,
+  accountIds: [],
+  calendarIdsForAvailability: [],
+  accountIdForEvent: 'google_acc1',
+  calendarIdForEvent: 'cal1',
+  availableDays: [0, 1, 2, 3, 4, 5, 6],
+  rangeDays: 30,
+  freeTimeOptions: { dayStartHour: 0, dayEndHour: 24 },
+};
+
+vi.mock('../lib/firebase-admin.js', () => {
+  const query = { where: () => query, get: async () => ({ docs: [] }) };
+  return {
+    getDb: () => ({
+      collection: () => ({
+        where: query.where,
+        doc: () => ({
+          get: async () => ({ exists: true, id: 'link1', data: () => link }),
+          collection: () => ({ doc: () => ({ get: async () => ({ data: () => undefined }) }) }),
+          update,
+        }),
+      }),
+      runTransaction: async (fn: (tx: unknown) => Promise<void>) =>
+        fn({ get: async () => ({ docs: [] }), set: vi.fn() }),
+    }),
+  };
+});
+
+const { publicBookingRoutes } = await import('../routes/public-booking.js');
+
+describe('POST /:linkId/book の書き込み先の記録', () => {
+  it('作成した予定の id と、書き込み先のアカウント・カレンダーを保存する', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // 明日の 12:00 JST
+    const slot = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    slot.setUTCHours(3, 0, 0, 0);
+
+    const res = await new Hono().route('/', publicBookingRoutes).request('/link1/book', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestName: 'guest', slotStart: slot.toISOString() }),
+    });
+
+    expect(res.status).toBe(201);
+    await vi.waitFor(() =>
+      expect(update).toHaveBeenCalledWith({
+        calendarEventId: 'google_evt1',
+        calendarEventAccountId: 'google_acc1',
+        calendarEventCalendarId: 'cal1',
+      }),
+    );
+    log.mockRestore();
+  });
+});

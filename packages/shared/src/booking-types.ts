@@ -73,6 +73,10 @@ export interface Booking {
   slotEnd: Date;
   status: BookingStatus;
   calendarEventId?: string;
+  /** calendarEventId の予定を作成した連携アカウント ID (link からのスナップショット) */
+  calendarEventAccountId?: string;
+  /** calendarEventId の予定を作成した calendar ID (link からのスナップショット) */
+  calendarEventCalendarId?: string;
   notificationSentToOwner: boolean;
   notificationSentToGuest: boolean;
   createdAt: Date;

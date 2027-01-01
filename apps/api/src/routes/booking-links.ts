@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { nanoid } from 'nanoid';
-import { FieldValue, type Query } from 'firebase-admin/firestore';
+import { FieldValue, type DocumentData, type Query } from 'firebase-admin/firestore';
 import type { AppEnv } from '../types.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getDb } from '../lib/firebase-admin.js';
@@ -18,6 +18,25 @@ import {
 } from '../lib/booking-link-utils.js';
 
 export const bookingLinkRoutes = new Hono<AppEnv>();
+
+async function deleteBookingCalendarEvent(uid: string, booking: DocumentData) {
+  let accountId = booking.calendarEventAccountId;
+  let calendarId = booking.calendarEventCalendarId;
+
+  // 書き込み先を記録していない予約は、予約リンクの現在の設定で代用する
+  if (!accountId || !calendarId) {
+    const link = (await getDb().collection('bookingLinks').doc(booking.linkId).get()).data();
+    accountId = link?.accountIdForEvent;
+    calendarId = link?.calendarIdForEvent;
+  }
+  if (!accountId || !calendarId) {
+    throw new Error('Calendar event target is unknown');
+  }
+
+  const adapter = await createAdapter(uid, accountId);
+  // calendarEventId は CalendarEvent.id (provider プレフィックス付き) で保存されている
+  await adapter.deleteEvent(calendarId, booking.calendarEventId.replace(/^(google|timetree)_/, ''));
+}
 
 bookingLinkRoutes.post('/', requireAuth, async (c) => {
   const user = c.get('user');
@@ -251,6 +270,15 @@ bookingLinkRoutes.patch('/bookings/:bookingId/cancel', requireAuth, async (c) =>
     status: 'cancelled_by_owner',
     updatedAt: FieldValue.serverTimestamp(),
   });
+
+  // 通常予約で作成した予定の削除。block event と同じく、失敗してもキャンセルは成立させる。
+  if (bookingData.calendarEventId) {
+    try {
+      await deleteBookingCalendarEvent(user.uid, bookingData);
+    } catch (err) {
+      console.error(`Failed to delete calendar event for booking ${bookingId}:`, err);
+    }
+  }
 
   // booking-mirror C1: block event (「予定あり」) の削除。キャンセル自体は成立済みなので
   // 削除に失敗してもログのみに留める (「空いているのに永久に埋まって見える」障害を防ぐのが

@@ -25,6 +25,7 @@ import {
   filterCalendarsByIds,
   shouldCreateCalendarEvent,
 } from '../lib/booking-link-utils.js';
+import { waitAtMost } from '../lib/wait-at-most.js';
 import { assertE2EMockSafe } from '../lib/e2e-guard.js';
 import { pickOwnerDisplayName } from '../lib/owner-display-name.js';
 import {
@@ -114,21 +115,7 @@ async function fetchOwnerEvents(
 // --- ルート ---
 
 const CALENDAR_EVENT_WAIT_MS = 8_000;
-
-/** work を中断せず、待つ時間だけを区切る */
-async function waitAtMost(work: Promise<void>, ms: number, label: string): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const limit = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
-      console.warn(`Still pending: ${label}`);
-      // 完了ログがなければ、処理が打ち切られたと分かる
-      void work.then(() => console.log(`Work finished after response: ${label}`));
-      resolve();
-    }, ms);
-  });
-  await Promise.race([work, limit]);
-  clearTimeout(timer);
-}
+const NOTIFICATION_WAIT_MS = 8_000;
 
 publicBookingRoutes.get('/:linkId', async (c) => {
   const res = await getActiveBookingLink(c.req.param('linkId'));
@@ -369,10 +356,15 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
     throw err;
   }
 
-  // 予定の作成は応答の前に終える。リクエスト課金の Cloud Run では、
+  // 予定の作成と通知は応答の前に終える。リクエスト課金の Cloud Run では、
   // 応答後の処理が完走する保証がない。失敗しても booking は確定済み。
   // 予約者を待たせ続けないよう待つ時間には上限を置く。作成は中断しない
   // (中断すると、作成済みなのに記録のない予定が残りうる)。
+  // 表示名の取得で失敗させると、予定の作成を待たずに 500 になる
+  const ownerName = getOwnerDisplayName(link.ownerUid).catch((err) => {
+    console.error(`Failed to read owner name for booking ${bookingId}:`, err);
+    return pickOwnerDisplayName(undefined);
+  });
   const [, ownerDisplayName] = await Promise.all([
     shouldCreateCalendarEvent(link)
       ? waitAtMost(
@@ -388,23 +380,26 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
           `calendar event for booking ${bookingId}: account=${link.accountIdForEvent} calendar=${link.calendarIdForEvent}`,
         )
       : Promise.resolve(),
-    // ここで失敗させると、予定の作成を待たずに 500 になる
-    getOwnerDisplayName(link.ownerUid).catch((err) => {
-      console.error(`Failed to read owner name for booking ${bookingId}:`, err);
-      return pickOwnerDisplayName(undefined);
-    }),
+    ownerName,
+    ownerName.then((name) =>
+      waitAtMost(
+        sendBookingNotifications(
+          link,
+          bookingId,
+          body.guestName,
+          body.guestEmail,
+          body.guestMessage,
+          slotStart,
+          slotEnd,
+          name,
+        ).catch((err) =>
+          logMailFailure({ context: 'booking-notification', recipient: link.ownerUid }, err),
+        ),
+        NOTIFICATION_WAIT_MS,
+        `notification for booking ${bookingId}`,
+      ),
+    ),
   ]);
-  // 通知は非同期処理(失敗してもbookingは確定済み)
-  sendBookingNotificationsAsync(
-    link,
-    bookingId,
-    body.guestName,
-    body.guestEmail,
-    body.guestMessage,
-    slotStart,
-    slotEnd,
-    ownerDisplayName,
-  );
 
   return c.json(
     {
@@ -477,9 +472,9 @@ async function createAndRecordCalendarEvent(
   }
 }
 
-// --- 非同期処理 ---
+// --- 予定の作成と通知 ---
 
-function sendBookingNotificationsAsync(
+async function sendBookingNotifications(
   link: BookingLink,
   bookingId: string,
   guestName: string,
@@ -488,49 +483,50 @@ function sendBookingNotificationsAsync(
   slotStart: Date,
   slotEnd: Date,
   ownerDisplayName: string,
-) {
-  (async () => {
-    const db = getDb();
-    const accounts = await listConnectedAccounts(link.ownerUid);
-    const googleAccount = accounts.find((a) => a.provider === 'google' && a.isActive);
+): Promise<void> {
+  const db = getDb();
+  const accounts = await listConnectedAccounts(link.ownerUid);
+  const googleAccount = accounts.find((a) => a.provider === 'google' && a.isActive);
 
-    if (!googleAccount) {
-      console.error(`No Google account for booking notification: ${bookingId}`);
-      return;
-    }
+  if (!googleAccount) {
+    console.error(`No Google account for booking notification: ${bookingId}`);
+    return;
+  }
 
-    let auth: { email: string; accessToken: string };
-    if (process.env.E2E_MAIL_MOCK === '1') {
-      assertE2EMockSafe('E2E_MAIL_MOCK');
-      // E2E: sendEmail 側で Firestore に書き込むだけなので access_token は使われない
-      auth = { email: googleAccount.email, accessToken: 'e2e-mock-token' };
-    } else {
-      try {
-        const refreshToken = await getRefreshToken(link.ownerUid, googleAccount.id);
-        if (!refreshToken) {
-          // refresh_token が Firestore に残っていないケース。再ログインが必要。
-          logMailFailure(
-            { context: 'booking-auth', recipient: googleAccount.email },
-            new Error('no_refresh_token_stored'),
-          );
-          return;
-        }
-        const tokens = await refreshAccessToken(refreshToken);
-        if (!tokens.access_token) {
-          logMailFailure(
-            { context: 'booking-auth', recipient: googleAccount.email },
-            new Error('empty_access_token'),
-          );
-          return;
-        }
-        auth = { email: googleAccount.email, accessToken: tokens.access_token };
-      } catch (err) {
-        logMailFailure({ context: 'booking-auth', recipient: googleAccount.email }, err);
+  let auth: { email: string; accessToken: string };
+  if (process.env.E2E_MAIL_MOCK === '1') {
+    assertE2EMockSafe('E2E_MAIL_MOCK');
+    // E2E: sendEmail 側で Firestore に書き込むだけなので access_token は使われない
+    auth = { email: googleAccount.email, accessToken: 'e2e-mock-token' };
+  } else {
+    try {
+      const refreshToken = await getRefreshToken(link.ownerUid, googleAccount.id);
+      if (!refreshToken) {
+        // refresh_token が Firestore に残っていないケース。再ログインが必要。
+        logMailFailure(
+          { context: 'booking-auth', recipient: googleAccount.email },
+          new Error('no_refresh_token_stored'),
+        );
         return;
       }
+      const tokens = await refreshAccessToken(refreshToken);
+      if (!tokens.access_token) {
+        logMailFailure(
+          { context: 'booking-auth', recipient: googleAccount.email },
+          new Error('empty_access_token'),
+        );
+        return;
+      }
+      auth = { email: googleAccount.email, accessToken: tokens.access_token };
+    } catch (err) {
+      logMailFailure({ context: 'booking-auth', recipient: googleAccount.email }, err);
+      return;
     }
+  }
 
-    // オーナーへ通知（独立try-catch: error-handling.mdルール遵守）
+  // オーナーへ通知（独立try-catch: error-handling.mdルール遵守）
+  // 片方が詰まっても他方は送れるように、並行して送る
+  const ownerDelivery = async () => {
     try {
       await sendEmail(auth, {
         to: googleAccount.email,
@@ -549,8 +545,10 @@ function sendBookingNotificationsAsync(
     } catch {
       // sendEmail が context 指定済のため内部で [MAIL-FAIL] 出力済。ここではスタックを握り潰さず無視。
     }
+  };
 
-    // ゲストへ確認メール（独立try-catch）
+  // ゲストへ確認メール（独立try-catch）
+  const guestDelivery = async () => {
     if (guestEmail) {
       try {
         await sendEmail(auth, {
@@ -571,5 +569,7 @@ function sendBookingNotificationsAsync(
         // sendEmail 内で [MAIL-FAIL] 出力済
       }
     }
-  })();
+  };
+
+  await Promise.all([ownerDelivery(), guestDelivery()]);
 }

@@ -274,10 +274,10 @@ sync 系 log-based metric は「何が起きたか」、API 系 built-in metric 
 Cloud Run built-in request metrics では捕捉できない事象。スコープは `calendar-hub-api`
 のみで `calendar-hub-web` は別途:
 
-- (a) **fire-and-forget の非同期失敗** — `public-booking.ts` の `sendBookingNotificationsAsync`
-  は HTTP 201 を返した後に sendEmail を走らせる。失敗しても HTTP ステータスに反映されない。
-  これは log-based の `calendar_hub_mail_fail` (#74) で既に捕捉されている（死角ではなく
-  別経路でカバー済）。
+- (a) **HTTP ステータスに現れないメール送信失敗** — 予約の通知 (`sendBookingNotifications`) は
+  失敗しても 201 を返す。応答前に最大 8 秒待ち、超えた分は応答後に続く (完走は保証されない)。
+  失敗は log-based の `calendar_hub_mail_fail` (#74) で捕捉する。8 秒超の後に打ち切られた場合は
+  `Still pending` の警告だけが残り、指標には数えられない。
 - (b) **アプリ層で握り潰して 2xx 返す経路** — 呼出先 API 失敗を catch して成功応答を
   返す実装が将来入った場合に盲点化する。現時点の `apps/api/src/routes/*` には
   該当なし。

@@ -284,15 +284,16 @@ bookingLinkRoutes.patch('/bookings/:bookingId/cancel', requireAuth, async (c) =>
 
   // 通常予約で作成した予定の削除。block event と同じく、失敗してもキャンセルは成立させる。
   // 予定の記録はキャンセルと並行しうるので、ステータス更新後に読み直す
-  // (更新後の記録は作成側が status を見て行わない)。
+  // (更新後の記録は作成側が status を見て行わない)。block event も同じ。
+  const latest = await ref
+    .get()
+    .then((snap) => snap.data() ?? bookingData)
+    .catch((err) => {
+      console.error(`Failed to reread booking ${bookingId}:`, err);
+      return bookingData;
+    });
+
   try {
-    const latest = await ref
-      .get()
-      .then((snap) => snap.data() ?? bookingData)
-      .catch((err) => {
-        console.error(`Failed to reread booking ${bookingId}:`, err);
-        return bookingData;
-      });
     if (latest.calendarEventId) {
       await deleteBookingCalendarEvent(user.uid, latest);
     }
@@ -303,10 +304,10 @@ bookingLinkRoutes.patch('/bookings/:bookingId/cancel', requireAuth, async (c) =>
   // booking-mirror C1: block event (「予定あり」) の削除。キャンセル自体は成立済みなので
   // 削除に失敗してもログのみに留める (「空いているのに永久に埋まって見える」障害を防ぐのが
   // 目的の後始末処理であり、失敗させて良い理由がない = 独立 try-catch で握り潰す)。
-  if (bookingData.blockEventId && bookingData.blockAccountId && bookingData.blockCalendarId) {
+  if (latest.blockEventId && latest.blockAccountId && latest.blockCalendarId) {
     try {
-      const adapter = await createAdapter(user.uid, bookingData.blockAccountId);
-      await adapter.deleteEvent(bookingData.blockCalendarId, bookingData.blockEventId);
+      const adapter = await createAdapter(user.uid, latest.blockAccountId);
+      await adapter.deleteEvent(latest.blockCalendarId, latest.blockEventId);
     } catch (err) {
       console.error(`Failed to delete block event for booking ${bookingId}:`, err);
     }

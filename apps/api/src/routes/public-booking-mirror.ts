@@ -289,7 +289,11 @@ publicBookingMirrorRoutes.post('/:linkId/book', async (c) => {
     shouldCreateBlockEvent(link)
       ? createAndRecordBlockEvent(link, bookingId, scheduleId, slotStart, slotEnd)
       : Promise.resolve(null as BlockEventResult | null),
-    getOwnerDisplayName(link.ownerUid),
+    // ここで失敗させると、予定の作成を待たずに 500 になる
+    getOwnerDisplayName(link.ownerUid).catch((err) => {
+      console.error(`Failed to read owner name for booking ${bookingId}:`, err);
+      return pickOwnerDisplayName(undefined);
+    }),
   ]);
   sendBookingNotificationsAsync(
     link,
@@ -332,8 +336,9 @@ async function createAndRecordBlockEvent(
   slotEnd: Date,
 ): Promise<BlockEventResult> {
   let result: BlockEventResult;
+  let adapter: Awaited<ReturnType<typeof createAdapter>> | undefined;
   try {
-    const adapter = await createAdapter(link.ownerUid, link.blockAccountId!);
+    adapter = await createAdapter(link.ownerUid, link.blockAccountId!);
     result = await createBlockEvent({
       adapter,
       calendarId: link.blockCalendarId!,
@@ -351,19 +356,40 @@ async function createAndRecordBlockEvent(
     );
   }
 
+  // キャンセル済みだと booking に記録しないため、失敗理由はここで残す
+  if (result.status === 'failed') {
+    console.error(
+      `Failed to create block event for booking ${bookingId}: account=${link.blockAccountId} calendar=${link.blockCalendarId} error=${result.error}`,
+    );
+  }
+
+  // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
+  const target = `account=${link.blockAccountId} calendar=${link.blockCalendarId} event=${
+    result.status === 'failed' ? 'none' : result.eventId
+  }`;
   try {
-    await getDb()
-      .collection('bookings')
-      .doc(bookingId)
-      .update({
+    const db = getDb();
+    const ref = db.collection('bookings').doc(bookingId);
+    const recorded = await db.runTransaction(async (tx) => {
+      const booking = await tx.get(ref);
+      if (booking.data()?.status !== 'confirmed') return false;
+      tx.update(ref, {
         blockEventStatus: result.status,
         blockEventId: result.status === 'failed' ? null : result.eventId,
         blockCalendarId: link.blockCalendarId,
         blockAccountId: link.blockAccountId,
         ...(result.status === 'failed' ? { blockEventError: result.error } : {}),
       });
+      return true;
+    });
+    // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
+    if (!recorded && result.status !== 'failed') {
+      // 作成できた結果があるなら adapter もある
+      await adapter!.deleteEvent(link.blockCalendarId!, result.eventId);
+    }
   } catch (err) {
-    console.error(`Failed to record blockEventStatus for booking ${bookingId}:`, err);
+    // 記録はコミット済みの可能性があるため、記録の失敗では予定を削除しない
+    console.error(`Block event may remain for booking ${bookingId}: ${target}`, err);
   }
 
   return result;

@@ -8,6 +8,7 @@ let booking: Record<string, unknown>;
 let link: Record<string, unknown> | undefined;
 let failReread = false;
 let bookingReads = 0;
+const refs = new Set<string>();
 
 vi.mock('../lib/adapter-factory.js', () => ({ createAdapter }));
 vi.mock('../middleware/auth.js', () => ({
@@ -22,8 +23,9 @@ vi.mock('../middleware/auth.js', () => ({
 vi.mock('../lib/firebase-admin.js', () => ({
   getDb: () => ({
     collection: (name: string) => ({
-      doc: () => ({
+      doc: (id: string) => ({
         get: async () => {
+          refs.add(`${name}/${id}`);
           if (name === 'bookings' && ++bookingReads > 1 && failReread)
             throw new Error('unavailable');
           const data = name === 'bookings' ? booking : link;
@@ -45,6 +47,7 @@ describe('PATCH /bookings/:bookingId/cancel のカレンダー予定削除', () 
     vi.clearAllMocks();
     failReread = false;
     bookingReads = 0;
+    refs.clear();
     createAdapter.mockResolvedValue({ deleteEvent });
     booking = {
       ownerUid: 'owner1',
@@ -82,6 +85,7 @@ describe('PATCH /bookings/:bookingId/cancel のカレンダー予定削除', () 
 
     expect(createAdapter).toHaveBeenCalledWith('owner1', 'google_other');
     expect(deleteEvent).toHaveBeenCalledWith('other-cal', 'evt1');
+    expect([...refs]).toEqual(['bookings/b1', 'bookingLinks/link1']);
   });
 
   it('書き込み先が分からなければ削除せず、キャンセルは成立する', async () => {
@@ -128,6 +132,19 @@ describe('PATCH /bookings/:bookingId/cancel のカレンダー予定削除', () 
     expect(deleteEvent).toHaveBeenCalledWith('cal1', 'evt1');
   });
 
+  it.each([
+    ['他人の予約', { ownerUid: 'other' }, 404],
+    ['キャンセル済みの予約', { status: 'cancelled_by_owner' }, 400],
+  ])('%sは拒否し、何も変更しない', async (_name, override, status) => {
+    Object.assign(booking, override);
+
+    const res = await cancel();
+
+    expect(res.status).toBe(status);
+    expect(update).not.toHaveBeenCalled();
+    expect(createAdapter).not.toHaveBeenCalled();
+  });
+
   it('削除に失敗してもキャンセルは成立する', async () => {
     deleteEvent.mockRejectedValue(new Error('boom'));
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -136,6 +153,10 @@ describe('PATCH /bookings/:bookingId/cancel のカレンダー予定削除', () 
 
     expect(res.status).toBe(200);
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled_by_owner' }));
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining('account=google_acc1 calendar=cal1 event=google_evt1'),
+      expect.any(Error),
+    );
     log.mockRestore();
   });
 });

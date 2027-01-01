@@ -418,24 +418,31 @@ function createCalendarEventAsync(
         end: slotEnd,
         isAllDay: false,
       });
-      const db = getDb();
-      const ref = db.collection('bookings').doc(bookingId);
-      const recorded = await db.runTransaction(async (tx) => {
-        const booking = await tx.get(ref);
-        if (booking.data()?.status !== 'confirmed') return false;
-        tx.update(ref, {
-          calendarEventId: event.id,
-          calendarEventAccountId: link.accountIdForEvent,
-          calendarEventCalendarId: link.calendarIdForEvent,
+      // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
+      const target = `account=${link.accountIdForEvent} calendar=${link.calendarIdForEvent} event=${event.originalId}`;
+      try {
+        const db = getDb();
+        const ref = db.collection('bookings').doc(bookingId);
+        const recorded = await db.runTransaction(async (tx) => {
+          const booking = await tx.get(ref);
+          if (booking.data()?.status !== 'confirmed') return false;
+          tx.update(ref, {
+            calendarEventId: event.id,
+            calendarEventAccountId: link.accountIdForEvent,
+            calendarEventCalendarId: link.calendarIdForEvent,
+          });
+          return true;
         });
-        return true;
-      });
-      // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
-      if (!recorded) {
-        await adapter.deleteEvent(link.calendarIdForEvent, event.originalId);
+        // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
+        if (!recorded) {
+          await adapter.deleteEvent(link.calendarIdForEvent, event.originalId);
+        }
+      } catch (err) {
+        // 記録はコミット済みの可能性があるため、ここでは予定を削除しない
+        console.error(`Calendar event may remain for booking ${bookingId}: ${target}`, err);
       }
     } catch (err) {
-      console.error(`Failed to create or record calendar event for booking ${bookingId}:`, err);
+      console.error(`Failed to create calendar event for booking ${bookingId}:`, err);
     }
   })();
 }

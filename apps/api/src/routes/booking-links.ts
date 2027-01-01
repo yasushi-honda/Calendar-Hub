@@ -33,9 +33,20 @@ async function deleteBookingCalendarEvent(uid: string, booking: DocumentData) {
     throw new Error('Calendar event target is unknown');
   }
 
-  const adapter = await createAdapter(uid, accountId);
-  // calendarEventId は CalendarEvent.id (provider プレフィックス付き) で保存されている
-  await adapter.deleteEvent(calendarId, booking.calendarEventId.replace(/^(google|timetree)_/, ''));
+  try {
+    const adapter = await createAdapter(uid, accountId);
+    // calendarEventId は CalendarEvent.id (provider プレフィックス付き) で保存されている
+    await adapter.deleteEvent(
+      calendarId,
+      booking.calendarEventId.replace(/^(google|timetree)_/, ''),
+    );
+  } catch (err) {
+    // 再キャンセルはできないので、手作業で特定できる情報を残す
+    console.error(
+      `Calendar event remains: account=${accountId} calendar=${calendarId} event=${booking.calendarEventId}`,
+      err,
+    );
+  }
 }
 
 bookingLinkRoutes.post('/', requireAuth, async (c) => {

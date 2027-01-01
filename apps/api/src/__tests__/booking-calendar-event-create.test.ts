@@ -4,6 +4,8 @@ import { Hono } from 'hono';
 const update = vi.fn();
 const deleteEvent = vi.fn();
 let bookingStatus = 'confirmed';
+let failRecord = false;
+const refs: string[] = [];
 const createEvent = vi.fn().mockResolvedValue({ id: 'google_evt1', originalId: 'evt1' });
 
 vi.mock('../lib/adapter-factory.js', () => ({
@@ -38,9 +40,10 @@ vi.mock('../lib/firebase-admin.js', () => {
   const query = { where: () => query, get: async () => ({ docs: [] }) };
   return {
     getDb: () => ({
-      collection: () => ({
+      collection: (name: string) => ({
         where: query.where,
-        doc: () => ({
+        doc: (id: string) => ({
+          path: `${name}/${id}`,
           get: async () => ({ exists: true, id: 'link1', data: () => link }),
           collection: () => ({ doc: () => ({ get: async () => ({ data: () => undefined }) }) }),
           update,
@@ -48,7 +51,14 @@ vi.mock('../lib/firebase-admin.js', () => {
       }),
       runTransaction: async (fn: (tx: unknown) => Promise<void>) =>
         fn({
-          get: async () => ({ docs: [], data: () => ({ status: bookingStatus }) }),
+          get: async (ref: { path?: string }) => {
+            // 予約の作成 (query) ではなく、予定の記録 (document) の読み取り
+            if (ref.path) {
+              refs.push(ref.path);
+              if (failRecord) throw new Error('unavailable');
+            }
+            return { docs: [], data: () => ({ status: bookingStatus }) };
+          },
           set: vi.fn(),
           update,
         }),
@@ -74,6 +84,8 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
   beforeEach(() => {
     vi.clearAllMocks();
     bookingStatus = 'confirmed';
+    failRecord = false;
+    refs.length = 0;
     // 通知は対象外 (連携アカウントがないためのログを抑える)
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
@@ -89,7 +101,11 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
         calendarEventCalendarId: 'cal1',
       }),
     );
+    // 削除は記録の後に走るので、非同期処理を最後まで進めてから確認する
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(deleteEvent).not.toHaveBeenCalled();
+    const { booking } = (await res.json()) as { booking: { id: string } };
+    expect(refs).toEqual([`bookings/${booking.id}`]);
   });
 
   it('予定の作成中にキャンセルされた場合は、作った予定を削除して記録しない', async () => {
@@ -99,5 +115,27 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
 
     await vi.waitFor(() => expect(deleteEvent).toHaveBeenCalledWith('cal1', 'evt1'));
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['記録', () => (failRecord = true)],
+    [
+      'キャンセル後の削除',
+      () => {
+        bookingStatus = 'cancelled_by_owner';
+        deleteEvent.mockRejectedValueOnce(new Error('boom'));
+      },
+    ],
+  ])('%sに失敗した場合は、残った予定を特定できるログを出す', async (_name, arrange) => {
+    arrange();
+
+    await book();
+
+    await vi.waitFor(() =>
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining('account=google_acc1 calendar=cal1 event=evt1'),
+        expect.any(Error),
+      ),
+    );
   });
 });

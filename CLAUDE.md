@@ -16,7 +16,7 @@ pnpm lint
 pnpm format
 pnpm turbo type-check
 
-# Tests (vitest, currently packages/shared only)
+# Tests (vitest: packages/shared, packages/calendar-sdk, apps/api)
 pnpm test
 
 # Run single package

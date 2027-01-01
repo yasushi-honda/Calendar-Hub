@@ -3,13 +3,12 @@ import { Hono } from 'hono';
 
 const update = vi.fn();
 const deleteEvent = vi.fn();
+const createAdapter = vi.fn(async () => ({ deleteEvent }));
 const createBlockEvent = vi.fn();
 let bookingStatus = 'confirmed';
 let failRecord = false;
 
-vi.mock('../lib/adapter-factory.js', () => ({
-  createAdapter: vi.fn(async () => ({ deleteEvent })),
-}));
+vi.mock('../lib/adapter-factory.js', () => ({ createAdapter }));
 vi.mock('../lib/block-event.js', () => ({ createBlockEvent }));
 vi.mock('../lib/google-booking-mirror.js', () => ({
   BookingMirrorError: class extends Error {},
@@ -116,6 +115,8 @@ describe('予約ミラーの「予定あり」の記録', () => {
 
       expect(deleteEvent).toHaveBeenCalledWith('blk-cal', 'blk1');
       expect(update).not.toHaveBeenCalled();
+      // 削除のために認証をやり直すと、そこで失敗して予定が残りうる
+      expect(createAdapter).toHaveBeenCalledTimes(1);
     },
   );
 

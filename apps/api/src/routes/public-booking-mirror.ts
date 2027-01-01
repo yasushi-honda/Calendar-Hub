@@ -332,8 +332,9 @@ async function createAndRecordBlockEvent(
   slotEnd: Date,
 ): Promise<BlockEventResult> {
   let result: BlockEventResult;
+  let adapter: Awaited<ReturnType<typeof createAdapter>> | undefined;
   try {
-    const adapter = await createAdapter(link.ownerUid, link.blockAccountId!);
+    adapter = await createAdapter(link.ownerUid, link.blockAccountId!);
     result = await createBlockEvent({
       adapter,
       calendarId: link.blockCalendarId!,
@@ -372,8 +373,8 @@ async function createAndRecordBlockEvent(
     });
     // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
     if (!recorded && result.status !== 'failed') {
-      const adapter = await createAdapter(link.ownerUid, link.blockAccountId!);
-      await adapter.deleteEvent(link.blockCalendarId!, result.eventId);
+      // 作成できた結果があるなら adapter もある
+      await adapter!.deleteEvent(link.blockCalendarId!, result.eventId);
     }
   } catch (err) {
     // 記録はコミット済みの可能性があるため、記録の失敗では予定を削除しない

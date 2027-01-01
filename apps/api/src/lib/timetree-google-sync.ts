@@ -190,28 +190,38 @@ function stripGoogleMeetMetadata(desc: string | undefined): string | undefined {
   return desc.replace(/-::~:~::~:~:~:~:~:~:~:~:~:~[\s\S]*$/, '').trim() || undefined;
 }
 
-/** イベント内容の差分があるか判定 */
-function needsContentUpdate(ttEvent: CalendarEvent, ggEvent: CalendarEvent): boolean {
-  if (ttEvent.title !== ggEvent.title) return true;
-  if (ttEvent.isAllDay !== ggEvent.isAllDay) return true;
+/** 更新理由の内訳。予定の内容はログに出せないため、項目ごとの件数だけを数える */
+export interface SyncDiffCounts {
+  title: number;
+  isAllDay: number;
+  description: number;
+  /** description の差分のうち、TimeTree 側が空のもの */
+  descriptionTtEmpty: number;
+  start: number;
+  end: number;
+  /** timetreeId の付け替え */
+  retag: number;
+}
+
+/** イベント内容で差分のある項目を返す（空なら更新不要） */
+function diffFields(ttEvent: CalendarEvent, ggEvent: CalendarEvent): (keyof SyncDiffCounts)[] {
+  const fields: (keyof SyncDiffCounts)[] = [];
+  if (ttEvent.title !== ggEvent.title) fields.push('title');
+  if (ttEvent.isAllDay !== ggEvent.isAllDay) fields.push('isAllDay');
 
   // description比較: 両側のMeetメタデータを除去して比較
   const ttDesc = stripGoogleMeetMetadata(ttEvent.description) || undefined;
   const ggDesc = stripGoogleMeetMetadata(ggEvent.description) || undefined;
-  if (ttDesc !== ggDesc) return true;
+  if (ttDesc !== ggDesc) fields.push(ttDesc ? 'description' : 'descriptionTtEmpty');
 
-  if (ttEvent.isAllDay && ggEvent.isAllDay) {
-    const tz = 'Asia/Tokyo';
-    return (
-      toDateStr(ttEvent.start, tz) !== toDateStr(ggEvent.start, tz) ||
-      toDateStr(ttEvent.end, tz) !== toDateStr(ggEvent.end, tz)
-    );
-  }
+  const sameTime =
+    ttEvent.isAllDay && ggEvent.isAllDay
+      ? (a: Date, b: Date) => toDateStr(a, 'Asia/Tokyo') === toDateStr(b, 'Asia/Tokyo')
+      : (a: Date, b: Date) => a.getTime() === b.getTime();
+  if (!sameTime(ttEvent.start, ggEvent.start)) fields.push('start');
+  if (!sameTime(ttEvent.end, ggEvent.end)) fields.push('end');
 
-  return (
-    ttEvent.start.getTime() !== ggEvent.start.getTime() ||
-    ttEvent.end.getTime() !== ggEvent.end.getTime()
-  );
+  return fields;
 }
 
 /**
@@ -232,11 +242,21 @@ export function buildSyncActions(
   toUpdate: SyncAction[];
   toDelete: SyncAction[];
   untaggedMatched: number;
+  diffCounts: SyncDiffCounts;
 } {
   const toCreate: SyncAction[] = [];
   const toUpdate: SyncAction[] = [];
   const toDelete: SyncAction[] = [];
   let untaggedMatched = 0;
+  const diffCounts: SyncDiffCounts = {
+    title: 0,
+    isAllDay: 0,
+    description: 0,
+    descriptionTtEmpty: 0,
+    start: 0,
+    end: 0,
+    retag: 0,
+  };
 
   const matchedGoogleOriginalIds = new Set<string>();
   const ttTagMap = tagMap ?? new Map<string, CalendarEvent>();
@@ -262,7 +282,10 @@ export function buildSyncActions(
 
     matchedGoogleOriginalIds.add(taggedGgEvent.originalId);
 
-    if (needsContentUpdate(ttEvent, taggedGgEvent)) {
+    const fields = diffFields(ttEvent, taggedGgEvent);
+    for (const field of fields) diffCounts[field]++;
+
+    if (fields.length > 0) {
       toUpdate.push({
         type: 'update',
         eventId: taggedGgEvent.originalId,
@@ -305,6 +328,8 @@ export function buildSyncActions(
     }
 
     // timetreeId が変わった同期済み予定に、新しいタグを付け直す
+    diffCounts.retag++;
+    for (const field of diffFields(ttEvent, syncedEvent)) diffCounts[field]++;
     toUpdate.push({
       type: 'update',
       eventId: syncedEvent.originalId,
@@ -335,7 +360,7 @@ export function buildSyncActions(
     }
   }
 
-  return { toCreate, toUpdate, toDelete, untaggedMatched };
+  return { toCreate, toUpdate, toDelete, untaggedMatched, diffCounts };
 }
 
 /**

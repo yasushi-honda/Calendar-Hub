@@ -311,9 +311,12 @@ publicBookingMirrorRoutes.post('/:linkId/book', async (c) => {
       slotEnd,
       ownerDisplayName,
       blockEventResult,
-    ).catch((err) => {
-      console.error(`Failed to send booking notifications for ${bookingId}:`, err);
-    }),
+    ).catch((err) =>
+      logMailFailure(
+        { context: 'booking-mirror-notification', recipient: link.notificationEmail },
+        err,
+      ),
+    ),
     NOTIFICATION_WAIT_MS,
     `notification for booking ${bookingId}`,
   );

@@ -392,9 +392,9 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
           slotStart,
           slotEnd,
           name,
-        ).catch((err) => {
-          console.error(`Failed to send booking notifications for ${bookingId}:`, err);
-        }),
+        ).catch((err) =>
+          logMailFailure({ context: 'booking-notification', recipient: link.ownerUid }, err),
+        ),
         NOTIFICATION_WAIT_MS,
         `notification for booking ${bookingId}`,
       ),

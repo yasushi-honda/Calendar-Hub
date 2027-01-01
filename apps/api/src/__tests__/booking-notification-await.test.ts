@@ -143,8 +143,9 @@ describe.each([
     const res = await book(routes);
 
     expect(res.status).toBe(201);
+    // メール失敗の監視指標は [MAIL-FAIL] を数える
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to send booking notifications'),
+      expect.stringContaining('[MAIL-FAIL] context=booking'),
       expect.any(Error),
     );
   });

@@ -4,6 +4,7 @@ import {
   executeSyncActions,
   computeSyncGap,
   fetchTimeTreeEvents,
+  fetchGoogleEvents,
   shouldAcquireSyncLease,
   SYNC_LEASE_STALE_MS,
 } from '../lib/timetree-google-sync.js';
@@ -36,20 +37,79 @@ describe('Sync Logic', () => {
       expect(toDelete).toHaveLength(0);
     });
 
-    it('should generate tag-update for untagged matching events', () => {
-      const ttEvent = createEvent({ originalId: 'tt-1' });
-      const ggEvent = createEvent({ id: 'gg-1', originalId: 'gg-orig-1' });
+    // タグのない予定はこの同期が作ったものではない (手動の予定や予約の block event)。
+    // タグを付けると、TimeTree 側の削除で手動の予定まで消える
+    it('タグのない一致予定は変更せず、重複も作らない', () => {
+      const ttEvent = createEvent({ originalId: 'tt-1', description: 'from TimeTree' });
+      const ggEvent = createEvent({ id: 'gg-1', originalId: 'gg-manual', description: 'memo' });
 
-      const { toCreate, toUpdate, toDelete } = buildSyncActions(
-        [ttEvent],
-        [ggEvent],
+      const result = buildSyncActions([ttEvent], [ggEvent], new Set<string>());
+
+      expect(result.toCreate).toHaveLength(0);
+      expect(result.toUpdate).toHaveLength(0);
+      expect(result.toDelete).toHaveLength(0);
+      expect(result.untaggedMatched).toBe(1);
+    });
+
+    it('手動の予定1件は、同名・同時刻の TT 予定を1件だけ引き受ける', () => {
+      const result = buildSyncActions(
+        [createEvent({ originalId: 'tt-1' }), createEvent({ originalId: 'tt-2' })],
+        [createEvent({ originalId: 'gg-manual' })],
         new Set<string>(),
       );
 
-      expect(toCreate).toHaveLength(0);
-      expect(toUpdate).toHaveLength(1);
-      expect(toUpdate[0]?.timetreeId).toBe('tt-1');
-      expect(toDelete).toHaveLength(0);
+      expect(result.toCreate).toMatchObject([{ timetreeId: 'tt-2' }]);
+      expect(result.toUpdate).toHaveLength(0);
+      expect(result.toDelete).toHaveLength(0);
+      expect(result.untaggedMatched).toBe(1);
+    });
+
+    it('別の timetreeId が付いた同期済み予定は、タグを付け替える', () => {
+      const ttEvent = createEvent({ originalId: 'tt-new' });
+      const ggEvent = createEvent({ originalId: 'gg-synced' });
+
+      const result = buildSyncActions(
+        [ttEvent],
+        [ggEvent],
+        new Set(['gg-synced']),
+        new Map([['tt-old', ggEvent]]),
+      );
+
+      expect(result.toUpdate).toMatchObject([{ eventId: 'gg-synced', timetreeId: 'tt-new' }]);
+      expect(result.toCreate).toHaveLength(0);
+      expect(result.toDelete).toHaveLength(0);
+      expect(result.untaggedMatched).toBe(0);
+    });
+
+    it('同名・同時刻なら、手動の予定より同期済み予定を優先して対応付ける', () => {
+      const manual = createEvent({ originalId: 'gg-manual' });
+      const synced = createEvent({ originalId: 'gg-synced' });
+
+      const result = buildSyncActions(
+        [createEvent({ originalId: 'tt-new' })],
+        [manual, synced],
+        new Set(['gg-synced']),
+        new Map([['tt-old', synced]]),
+      );
+
+      expect(result.toUpdate).toMatchObject([{ eventId: 'gg-synced' }]);
+      expect(result.toDelete).toHaveLength(0);
+      expect(result.untaggedMatched).toBe(0);
+    });
+
+    it('後続の予定のタグ一致先を、先に処理する予定が奪わない', () => {
+      const synced = createEvent({ originalId: 'gg-synced' });
+
+      const result = buildSyncActions(
+        [createEvent({ originalId: 'tt-new' }), createEvent({ originalId: 'tt-1' })],
+        [synced],
+        new Set(['gg-synced']),
+        new Map([['tt-1', synced]]),
+      );
+
+      expect(result.toUpdate).toHaveLength(0);
+      expect(result.toCreate).toMatchObject([{ timetreeId: 'tt-new' }]);
+      expect(result.toDelete).toHaveLength(0);
     });
 
     it('should detect deleted tagged events (in Google but not TimeTree)', () => {
@@ -542,7 +602,11 @@ describe('Sync Logic', () => {
         isAllDay: true,
       });
 
-      const { toCreate, toUpdate } = buildSyncActions([ttEvent], [ggEvent], new Set());
+      const { toCreate, toUpdate } = buildSyncActions(
+        [ttEvent],
+        [ggEvent],
+        new Set(['gg-allday-1']),
+      );
 
       // Should match via eventKey (not create a duplicate)
       expect(toCreate).toHaveLength(0);
@@ -559,7 +623,7 @@ describe('Sync Logic', () => {
       const { toCreate, toUpdate } = buildSyncActions(
         [ttEvent1, ttEvent2],
         [ggEvent1, ggEvent2],
-        new Set(),
+        new Set(['gg-1', 'gg-2']),
       );
 
       expect(toCreate).toHaveLength(0);
@@ -574,7 +638,11 @@ describe('Sync Logic', () => {
       const ttEvent2 = createEvent({ originalId: 'tt-2', title: 'Meeting' });
       const ggEvent1 = createEvent({ originalId: 'gg-1', title: 'Meeting' });
 
-      const { toCreate, toUpdate } = buildSyncActions([ttEvent1, ttEvent2], [ggEvent1], new Set());
+      const { toCreate, toUpdate } = buildSyncActions(
+        [ttEvent1, ttEvent2],
+        [ggEvent1],
+        new Set(['gg-1']),
+      );
 
       expect(toUpdate).toHaveLength(1);
       expect(toCreate).toHaveLength(1);
@@ -583,48 +651,108 @@ describe('Sync Logic', () => {
 
   describe('computeSyncGap - post-sync consistency check', () => {
     it('健全ケース: tagged==tt（既に全件同期済み）ならgapなし', () => {
-      const result = computeSyncGap({ ttCount: 10, taggedBefore: 10, created: 0, deleted: 0 });
+      const result = computeSyncGap({
+        ttCount: 10,
+        taggedBefore: 10,
+        created: 0,
+        deleted: 0,
+        untaggedMatched: 0,
+      });
       expect(result.hasGap).toBe(false);
       expect(result.diff).toBe(0);
     });
 
     it('健全ケース: 全件新規作成（tagged=0, created=tt）でgapなし', () => {
-      const result = computeSyncGap({ ttCount: 5, taggedBefore: 0, created: 5, deleted: 0 });
+      const result = computeSyncGap({
+        ttCount: 5,
+        taggedBefore: 0,
+        created: 5,
+        deleted: 0,
+        untaggedMatched: 0,
+      });
       expect(result.hasGap).toBe(false);
       expect(result.diff).toBe(0);
     });
 
     it('健全ケース: 削除込みでも整合（tagged=10, deleted=3, tt=7）', () => {
-      const result = computeSyncGap({ ttCount: 7, taggedBefore: 10, created: 0, deleted: 3 });
+      const result = computeSyncGap({
+        ttCount: 7,
+        taggedBefore: 10,
+        created: 0,
+        deleted: 3,
+        untaggedMatched: 0,
+      });
       expect(result.hasGap).toBe(false);
       expect(result.diff).toBe(0);
     });
 
     it('乖離ケース: TT側にあるがGoogleに反映できていない（created不足）→ 正のdiff', () => {
       // 10件TT、5件tagged既存、5件作成予定だが3件しか作れなかった（2件skipped）
-      const result = computeSyncGap({ ttCount: 10, taggedBefore: 5, created: 3, deleted: 0 });
+      const result = computeSyncGap({
+        ttCount: 10,
+        taggedBefore: 5,
+        created: 3,
+        deleted: 0,
+        untaggedMatched: 0,
+      });
       expect(result.hasGap).toBe(true);
       expect(result.diff).toBe(2);
     });
 
     it('乖離ケース: 過剰タグ（Google側にTT対応なしのtagged残存）→ 負のdiff', () => {
-      const result = computeSyncGap({ ttCount: 5, taggedBefore: 10, created: 0, deleted: 0 });
+      const result = computeSyncGap({
+        ttCount: 5,
+        taggedBefore: 10,
+        created: 0,
+        deleted: 0,
+        untaggedMatched: 0,
+      });
       expect(result.hasGap).toBe(true);
       expect(result.diff).toBe(-5);
     });
 
     it('境界値: 全ゼロでもgapなし', () => {
-      const result = computeSyncGap({ ttCount: 0, taggedBefore: 0, created: 0, deleted: 0 });
+      const result = computeSyncGap({
+        ttCount: 0,
+        taggedBefore: 0,
+        created: 0,
+        deleted: 0,
+        untaggedMatched: 0,
+      });
+      expect(result.hasGap).toBe(false);
+      expect(result.diff).toBe(0);
+    });
+
+    it('手動の予定と対応した件数は、欠落に数えない', () => {
+      const result = computeSyncGap({
+        ttCount: 10,
+        taggedBefore: 8,
+        created: 0,
+        deleted: 0,
+        untaggedMatched: 2,
+      });
       expect(result.hasGap).toBe(false);
       expect(result.diff).toBe(0);
     });
 
     it('境界値: ±1の差異でも検出する', () => {
-      const plus1 = computeSyncGap({ ttCount: 11, taggedBefore: 10, created: 0, deleted: 0 });
+      const plus1 = computeSyncGap({
+        ttCount: 11,
+        taggedBefore: 10,
+        created: 0,
+        deleted: 0,
+        untaggedMatched: 0,
+      });
       expect(plus1.hasGap).toBe(true);
       expect(plus1.diff).toBe(1);
 
-      const minus1 = computeSyncGap({ ttCount: 9, taggedBefore: 10, created: 0, deleted: 0 });
+      const minus1 = computeSyncGap({
+        ttCount: 9,
+        taggedBefore: 10,
+        created: 0,
+        deleted: 0,
+        untaggedMatched: 0,
+      });
       expect(minus1.hasGap).toBe(true);
       expect(minus1.diff).toBe(-1);
     });
@@ -740,5 +868,24 @@ describe('fetchTimeTreeEvents', () => {
     await expect(fetchTimeTreeEvents(adapter(listEvents), ...range)).rejects.toThrow(
       'TimeTree listEvents failed: 500',
     );
+  });
+});
+
+describe('fetchGoogleEvents', () => {
+  // tagged に入った予定だけが上書き・削除の対象になる
+  it('timetreeId タグのある予定だけを同期済みとして返す', async () => {
+    const synced = {
+      originalId: 'gg-synced',
+      extendedProperties: { private: { timetreeId: 'tt-1' } },
+    } as unknown as CalendarEvent;
+    const manual = { originalId: 'gg-manual' } as CalendarEvent;
+    const adapter = {
+      listEvents: vi.fn().mockResolvedValue([synced, manual]),
+    } as unknown as CalendarAdapter;
+
+    const result = await fetchGoogleEvents(adapter, 'cal', new Date(0), new Date(0));
+
+    expect([...result.tagged]).toEqual(['gg-synced']);
+    expect([...result.tagMap]).toEqual([['tt-1', synced]]);
   });
 });

@@ -103,23 +103,24 @@ syncRoutes.post('/timetree-to-google', async (c) => {
         const ttRecurring = ttEvents.filter((e) => /_R\d{8}/.test(e.originalId)).length;
         const actions = buildSyncActions(ttEvents, ggEvents, taggedGoogleIds, tagMap);
         console.log(
-          `[SYNC-STATS] tt=${ttEvents.length} (recurring=${ttRecurring}) gg=${ggEvents.length} tagged=${taggedGoogleIds.size} actions: c=${actions.toCreate.length} u=${actions.toUpdate.length} d=${actions.toDelete.length}`,
+          `[SYNC-STATS] tt=${ttEvents.length} (recurring=${ttRecurring}) gg=${ggEvents.length} tagged=${taggedGoogleIds.size} actions: c=${actions.toCreate.length} u=${actions.toUpdate.length} d=${actions.toDelete.length} untagged=${actions.untaggedMatched}`,
         );
         const stats = await executeSyncActions(ggAdapter, config.googleCalendarId, actions);
 
-        // 事後整合性チェック: sync後に tt と (taggedBefore + created - deleted) が一致するはず。
+        // 事後整合性チェック: sync後に tt と (taggedBefore + created - deleted + untaggedMatched) が一致するはず。
         // 不一致 → 同期漏れ（静かな欠落）の可能性。Cloud Monitoring alertで検知する。
         const gap = computeSyncGap({
           ttCount: ttEvents.length,
           taggedBefore: taggedGoogleIds.size,
           created: stats.created,
           deleted: stats.deleted,
+          untaggedMatched: actions.untaggedMatched,
         });
         if (gap.hasGap) {
           // taggedBefore も出力することで、diff<0（過剰tagged残存）のケースで
           // 「元から多かったのか」「delete漏れか」を切り分けやすくする
           console.error(
-            `[SYNC-GAP] calendar=${config.googleCalendarId} tt=${ttEvents.length} taggedBefore=${taggedGoogleIds.size} diff=${gap.diff} created=${stats.created} deleted=${stats.deleted} skipped=${stats.skipped}`,
+            `[SYNC-GAP] calendar=${config.googleCalendarId} tt=${ttEvents.length} taggedBefore=${taggedGoogleIds.size} diff=${gap.diff} created=${stats.created} deleted=${stats.deleted} skipped=${stats.skipped} untagged=${actions.untaggedMatched}`,
           );
         }
 

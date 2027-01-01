@@ -27,7 +27,7 @@ Cloud Logging ベースのメトリクス + Cloud Monitoring アラートポリ�
 
 ```
 postSyncTagged = taggedBefore + stats.created - stats.deleted
-gap.diff = ttCount - postSyncTagged
+gap.diff = ttCount - postSyncTagged - untaggedMatched
 gap.hasGap = (gap.diff !== 0)
 ```
 
@@ -35,6 +35,9 @@ gap.hasGap = (gap.diff !== 0)
 - `diff < 0`: Google側に過剰タグ残存（delete漏れ or 外部要因）
 - ロジックは `packages`... ではなく `apps/api/src/lib/timetree-google-sync.ts` の純粋関数
   `computeSyncGap` として切り出し、ユニットテスト済み（境界値 ±1、全ゼロ、混合シナリオ）
+- `untaggedMatched`: タグでも同期済みの予定とも対応が付かず、タイトル・開始・終了がタグのない
+  Google 予定（手動の予定など）と一致した TT イベント数。手動の予定は変更せず、重複作成もしないため、
+  欠落に数えない（2027-01 追加）
 
 ### 通知
 
@@ -62,7 +65,7 @@ gap.hasGap = (gap.diff !== 0)
 
 - ログベースメトリクスは Cloud Logging からの抽出に数分遅延
 - メール通知は即時性が低い（Slack化は Issue として別途）
-- `computeSyncGap` は `stats.updated`（タグのみ更新）を考慮しない。tagged前の数に含まれる前提のため現状は問題なし（JSDoc に明記）。更新で tag を付け替えるロジックが入る場合は要見直し
+- `computeSyncGap` は `stats.updated` を考慮しない。更新対象はタグ付きの予定だけで件数が変わらないため問題なし（JSDoc に明記）。タグのない予定にタグを付けるロジックが入る場合は要見直し。タグの付け替えに失敗した場合は検出されず、次の同期で再試行される
 
 ### アラート間の独立性
 

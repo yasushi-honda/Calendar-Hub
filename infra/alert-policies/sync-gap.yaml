@@ -1,8 +1,8 @@
 displayName: '[Calendar Hub] Sync gap (tt != tagged+created-deleted)'
 documentation:
   content: |
-    同期サイクル事後チェックで TT側イベント数と Google側の (tagged + created - deleted)
-    が一致しなかった。静かな同期欠落の直接的指標。
+    同期サイクル事後チェックで TT側イベント数と Google側の (tagged + created - deleted + untagged)
+    が一致しなかった。untagged はタグのない予定 (手動の予定など) と対応した TT イベント数。静かな同期欠落の直接的指標。
 
     閾値: 3サイクル連続（15分）検出で発報（sync間隔 5min × 3）。
     1サイクルのみなら実行タイミング差異の可能性あり。

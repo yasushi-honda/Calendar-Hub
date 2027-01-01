@@ -96,7 +96,7 @@ create_or_update_metric \
 
 create_or_update_metric \
   "calendar_hub_sync_gap" \
-  "Count of [SYNC-GAP] occurrences (tt != tagged+created-deleted)" \
+  "Count of [SYNC-GAP] occurrences (tt != tagged+created-deleted+untagged)" \
   "${BASE_FILTER} AND textPayload:\"[SYNC-GAP]\""
 
 create_or_update_metric \

@@ -347,6 +347,7 @@ async function createAndRecordBlockEvent(
       slotEnd,
     });
   } catch (err) {
+    // adapter を作れなかった場合。予定は作成されていないので id はない
     result = { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }
 
@@ -365,7 +366,7 @@ async function createAndRecordBlockEvent(
 
   // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
   const target = `account=${link.blockAccountId} calendar=${link.blockCalendarId} event=${
-    result.status === 'failed' ? 'none' : result.eventId
+    result.eventId ?? 'none'
   }`;
   try {
     const db = getDb();
@@ -375,7 +376,7 @@ async function createAndRecordBlockEvent(
       if (booking.data()?.status !== 'confirmed') return false;
       tx.update(ref, {
         blockEventStatus: result.status,
-        blockEventId: result.status === 'failed' ? null : result.eventId,
+        blockEventId: result.eventId ?? null,
         blockCalendarId: link.blockCalendarId,
         blockAccountId: link.blockAccountId,
         ...(result.status === 'failed' ? { blockEventError: result.error } : {}),
@@ -383,8 +384,8 @@ async function createAndRecordBlockEvent(
       return true;
     });
     // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
-    if (!recorded && result.status !== 'failed') {
-      // 作成できた結果があるなら adapter もある
+    if (!recorded && result.eventId) {
+      // eventId があるなら adapter もある
       await adapter!.deleteEvent(link.blockCalendarId!, result.eventId);
     }
   } catch (err) {

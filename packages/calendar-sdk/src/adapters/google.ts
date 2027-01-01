@@ -124,6 +124,7 @@ export function toGoogleEvent(
   event: CreateEventInput | UpdateEventInput,
 ): calendar_v3.Schema$Event {
   const body: calendar_v3.Schema$Event = {};
+  if ('id' in event && event.id !== undefined) body.id = event.id;
   if (event.title !== undefined) body.summary = event.title;
   if (event.description !== undefined) body.description = event.description;
   if (event.location !== undefined) body.location = event.location;

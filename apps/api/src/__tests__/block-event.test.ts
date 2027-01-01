@@ -121,3 +121,55 @@ describe('createBlockEvent', () => {
     expect(createEvent).toHaveBeenCalledTimes(3);
   });
 });
+
+/** 作成は成立するが応答が届かないことがある偽のカレンダー。同じ id の再送は 409 */
+function fakeCalendar(lostResponses: number) {
+  const events = new Set<string>();
+  let calls = 0;
+  const createEvent = vi.fn(async (_calendarId: string, input: { id?: string }) => {
+    const id = input.id ?? `server${calls}`;
+    calls++;
+    const duplicate = events.has(id);
+    events.add(id);
+    // 応答が失われる試行では、409 も呼び出し側に届かない
+    if (calls <= lostResponses) {
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    }
+    if (duplicate) throw Object.assign(new Error('duplicate'), { status: 409 });
+    return { originalId: id };
+  });
+  return { events, createEvent: createEvent as unknown as CalendarAdapter['createEvent'] };
+}
+
+describe('createBlockEvent の再試行', () => {
+  it('作成後に応答が失われても、予定は 1 件のまま created になる', async () => {
+    const { events, createEvent } = fakeCalendar(1);
+    const fetchSlots = vi.fn().mockResolvedValue([]);
+
+    const result = await createBlockEvent(buildParams({ createEvent, fetchSlots }));
+
+    expect(events.size).toBe(1);
+    expect(result).toEqual({ status: 'created', eventId: [...events][0] });
+    // Google の event id に使える文字 (base32hex) と長さ
+    expect([...events][0]).toMatch(/^[a-v0-9]{5,1024}$/);
+  });
+
+  it('全試行の応答が失われた場合は、削除に使える id を返す', async () => {
+    const { events, createEvent } = fakeCalendar(3);
+
+    const result = await createBlockEvent(buildParams({ createEvent }));
+
+    expect(events.size).toBe(1);
+    expect(result).toMatchObject({ status: 'failed', eventId: [...events][0] });
+  });
+
+  it('予約ごとに別の id を使う', async () => {
+    const { events, createEvent } = fakeCalendar(0);
+    const fetchSlots = vi.fn().mockResolvedValue([]);
+
+    await createBlockEvent(buildParams({ createEvent, fetchSlots }));
+    await createBlockEvent(buildParams({ createEvent, fetchSlots }));
+
+    expect(events.size).toBe(2);
+  });
+});

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CalendarAdapter } from '@calendar-hub/calendar-sdk';
 import { fetchAvailableSlots, type GoogleSlot } from './google-booking-mirror.js';
 
@@ -13,7 +14,8 @@ import { fetchAvailableSlots, type GoogleSlot } from './google-booking-mirror.js
 export type BlockEventResult =
   | { status: 'created'; eventId: string }
   | { status: 'created_unverified'; eventId: string }
-  | { status: 'failed'; error: string };
+  /** eventId は、応答を受け取れないまま作成されている場合がある予定の id (取消時の削除に使う) */
+  | { status: 'failed'; error: string; eventId?: string };
 
 const CREATE_TIMEOUT_MS = 8_000;
 const MAX_TRANSIENT_RETRIES = 2;
@@ -34,9 +36,8 @@ export interface CreateBlockEventParams {
   /**
    * テスト用 DI。省略時は `AbortSignal.timeout(CREATE_TIMEOUT_MS)` を使う。
    * google-booking-mirror.ts の fetchWithTimeout と同じく、タイムアウト時に
-   * 下層の HTTP リクエストを実際に abort するため (Promise.race による見せかけの
-   * タイムアウトだと、タイムアウト後もリクエストが裏で成功し重複イベントが
-   * 作られる恐れがある)。
+   * 下層の HTTP リクエストを実際に abort する。abort してもサーバー側で作成済みの
+   * ことはあるので、重複は固定の event id で防ぐ。
    */
   createTimeoutSignal?: () => AbortSignal;
 }
@@ -57,6 +58,12 @@ function isTransientError(err: unknown): boolean {
   return false;
 }
 
+/** 指定した id の予定がすでにある = 前の試行で作成できている */
+function isDuplicateError(err: unknown): boolean {
+  const { code, status } = (err ?? {}) as { code?: number; status?: number };
+  return code === 409 || status === 409;
+}
+
 export async function createBlockEvent(params: CreateBlockEventParams): Promise<BlockEventResult> {
   const { adapter, calendarId, scheduleId, slotStart, slotEnd } = params;
   const fetchSlots = params.fetchSlots ?? fetchAvailableSlots;
@@ -64,28 +71,31 @@ export async function createBlockEvent(params: CreateBlockEventParams): Promise<
   const createTimeoutSignal =
     params.createTimeoutSignal ?? (() => AbortSignal.timeout(CREATE_TIMEOUT_MS));
 
+  // 再試行で同じ id を送り、作成済みなら 409 にする (base32hex の範囲に収まる hex)
+  const eventId = randomUUID().replaceAll('-', '');
+
   let lastError: unknown;
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
     try {
-      const event = await adapter.createEvent(
-        calendarId,
-        {
-          title: '予定あり',
-          start: slotStart,
-          end: slotEnd,
-          isAllDay: false,
-          transparency: 'opaque',
-        },
-        { signal: createTimeoutSignal() },
-      );
-      return await verifySlotGone(
-        event.originalId,
-        scheduleId,
-        slotStart,
-        slotEnd,
-        fetchSlots,
-        sleep,
-      );
+      let createdId = eventId;
+      try {
+        const event = await adapter.createEvent(
+          calendarId,
+          {
+            id: eventId,
+            title: '予定あり',
+            start: slotStart,
+            end: slotEnd,
+            isAllDay: false,
+            transparency: 'opaque',
+          },
+          { signal: createTimeoutSignal() },
+        );
+        createdId = event.originalId;
+      } catch (err) {
+        if (!isDuplicateError(err)) throw err;
+      }
+      return await verifySlotGone(createdId, scheduleId, slotStart, slotEnd, fetchSlots, sleep);
     } catch (err) {
       lastError = err;
       if (!isTransientError(err) || attempt === MAX_TRANSIENT_RETRIES) {
@@ -97,6 +107,7 @@ export async function createBlockEvent(params: CreateBlockEventParams): Promise<
   return {
     status: 'failed',
     error: lastError instanceof Error ? lastError.message : String(lastError),
+    eventId,
   };
 }
 

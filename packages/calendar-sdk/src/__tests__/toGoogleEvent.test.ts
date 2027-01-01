@@ -37,3 +37,12 @@ describe('toGoogleEvent transparency mapping', () => {
     expect(body.transparency).toBeUndefined();
   });
 });
+
+describe('toGoogleEvent id', () => {
+  const base = { title: 't', start: new Date(0), end: new Date(60_000) };
+
+  it('指定した id を渡し、指定がなければ送らない', () => {
+    expect(toGoogleEvent({ ...base, id: 'abc123' }).id).toBe('abc123');
+    expect('id' in toGoogleEvent(base)).toBe(false);
+  });
+});

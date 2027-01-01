@@ -4,6 +4,7 @@ import {
   executeSyncActions,
   computeSyncGap,
   fetchTimeTreeEvents,
+  fetchGoogleEvents,
   shouldAcquireSyncLease,
   SYNC_LEASE_STALE_MS,
 } from '../lib/timetree-google-sync.js';
@@ -45,6 +46,19 @@ describe('Sync Logic', () => {
       const result = buildSyncActions([ttEvent], [ggEvent], new Set<string>());
 
       expect(result.toCreate).toHaveLength(0);
+      expect(result.toUpdate).toHaveLength(0);
+      expect(result.toDelete).toHaveLength(0);
+      expect(result.untaggedMatched).toBe(1);
+    });
+
+    it('手動の予定1件は、同名・同時刻の TT 予定を1件だけ引き受ける', () => {
+      const result = buildSyncActions(
+        [createEvent({ originalId: 'tt-1' }), createEvent({ originalId: 'tt-2' })],
+        [createEvent({ originalId: 'gg-manual' })],
+        new Set<string>(),
+      );
+
+      expect(result.toCreate).toMatchObject([{ timetreeId: 'tt-2' }]);
       expect(result.toUpdate).toHaveLength(0);
       expect(result.toDelete).toHaveLength(0);
       expect(result.untaggedMatched).toBe(1);
@@ -854,5 +868,24 @@ describe('fetchTimeTreeEvents', () => {
     await expect(fetchTimeTreeEvents(adapter(listEvents), ...range)).rejects.toThrow(
       'TimeTree listEvents failed: 500',
     );
+  });
+});
+
+describe('fetchGoogleEvents', () => {
+  // tagged に入った予定だけが上書き・削除の対象になる
+  it('timetreeId タグのある予定だけを同期済みとして返す', async () => {
+    const synced = {
+      originalId: 'gg-synced',
+      extendedProperties: { private: { timetreeId: 'tt-1' } },
+    } as unknown as CalendarEvent;
+    const manual = { originalId: 'gg-manual' } as CalendarEvent;
+    const adapter = {
+      listEvents: vi.fn().mockResolvedValue([synced, manual]),
+    } as unknown as CalendarAdapter;
+
+    const result = await fetchGoogleEvents(adapter, 'cal', new Date(0), new Date(0));
+
+    expect([...result.tagged]).toEqual(['gg-synced']);
+    expect([...result.tagMap]).toEqual([['tt-1', synced]]);
   });
 });

@@ -195,8 +195,6 @@ export interface SyncDiffCounts {
   title: number;
   isAllDay: number;
   description: number;
-  /** description の差分のうち、TimeTree 側が空のもの */
-  descriptionTtEmpty: number;
   start: number;
   end: number;
   /** timetreeId の付け替え */
@@ -212,7 +210,8 @@ function diffFields(ttEvent: CalendarEvent, ggEvent: CalendarEvent): (keyof Sync
   // description比較: 両側のMeetメタデータを除去して比較
   const ttDesc = stripGoogleMeetMetadata(ttEvent.description) || undefined;
   const ggDesc = stripGoogleMeetMetadata(ggEvent.description) || undefined;
-  if (ttDesc !== ggDesc) fields.push(ttDesc ? 'description' : 'descriptionTtEmpty');
+  // TimeTree 側が空なら Google の説明を残す（空の説明は更新で送らないため、差分にすると毎回更新になる）
+  if (ttDesc && ttDesc !== ggDesc) fields.push('description');
 
   const sameTime =
     ttEvent.isAllDay && ggEvent.isAllDay
@@ -252,7 +251,6 @@ export function buildSyncActions(
     title: 0,
     isAllDay: 0,
     description: 0,
-    descriptionTtEmpty: 0,
     start: 0,
     end: 0,
     retag: 0,

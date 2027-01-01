@@ -5,6 +5,7 @@ const update = vi.fn();
 const deleteEvent = vi.fn();
 let bookingStatus = 'confirmed';
 let failRecord = false;
+let failOwnerName = false;
 const refs: string[] = [];
 const createEvent = vi.fn().mockResolvedValue({ id: 'google_evt1', originalId: 'evt1' });
 
@@ -44,7 +45,10 @@ vi.mock('../lib/firebase-admin.js', () => {
         where: query.where,
         doc: (id: string) => ({
           path: `${name}/${id}`,
-          get: async () => ({ exists: true, id: 'link1', data: () => link }),
+          get: async () => {
+            if (failOwnerName && name === 'users') throw new Error('unavailable');
+            return { exists: true, id: 'link1', data: () => link };
+          },
           collection: () => ({ doc: () => ({ get: async () => ({ data: () => undefined }) }) }),
           update,
         }),
@@ -85,6 +89,7 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
     vi.clearAllMocks();
     bookingStatus = 'confirmed';
     failRecord = false;
+    failOwnerName = false;
     refs.length = 0;
     // 通知は対象外 (連携アカウントがないためのログを抑える)
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -137,6 +142,17 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
         expect.any(Error),
       ),
     );
+    // 記録がコミット済みの場合があるので、記録の失敗では削除しない
+    expect(deleteEvent.mock.calls.length).toBe(_name === '記録' ? 0 : 1);
+  });
+
+  it('表示名が読めなくても、予定を記録してから 201 を返す', async () => {
+    failOwnerName = true;
+
+    const res = await book();
+
+    expect(res.status).toBe(201);
+    expect(update).toHaveBeenCalled();
   });
 
   it('予定の作成と記録が終わるまで応答を返さない', async () => {
@@ -158,6 +174,8 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
   });
 
   it('作成が終わらなくても 8 秒で応答し、中断せずに後から記録する', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       let finish!: (event: { id: string; originalId: string }) => void;
@@ -165,7 +183,13 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
 
       const pending = Promise.resolve(book());
       await vi.waitFor(() => expect(createEvent).toHaveBeenCalled());
-      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.advanceTimersByTimeAsync(7_000);
+      // waitFor も偽の時計を少し進めるので、境界より手前で確認する
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('account=google_acc1 calendar=cal1'),
+      );
 
       expect((await pending).status).toBe(201);
       expect(update).not.toHaveBeenCalled();
@@ -174,6 +198,9 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
 
       finish({ id: 'google_evt1', originalId: 'evt1' });
       await vi.waitFor(() => expect(update).toHaveBeenCalled());
+      await vi.waitFor(() =>
+        expect(info).toHaveBeenCalledWith(expect.stringContaining('finished after response')),
+      );
     } finally {
       vi.useRealTimers();
     }

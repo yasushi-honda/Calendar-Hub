@@ -352,6 +352,13 @@ async function createAndRecordBlockEvent(
     );
   }
 
+  // キャンセル済みだと booking に記録しないため、失敗理由はここで残す
+  if (result.status === 'failed') {
+    console.error(
+      `Failed to create block event for booking ${bookingId}: account=${link.blockAccountId} calendar=${link.blockCalendarId} error=${result.error}`,
+    );
+  }
+
   // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
   const target = `account=${link.blockAccountId} calendar=${link.blockCalendarId} event=${
     result.status === 'failed' ? 'none' : result.eventId

@@ -127,6 +127,8 @@ describe('予約ミラーの「予定あり」の記録', () => {
     await book();
 
     expect(deleteEvent).not.toHaveBeenCalled();
+    // キャンセル済みだと記録に残らないので、失敗理由はログに出す
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('error=boom'));
   });
 
   it.each([
@@ -148,5 +150,6 @@ describe('予約ミラーの「予定あり」の記録', () => {
       expect.stringContaining('account=google_blk calendar=blk-cal event=blk1'),
       expect.any(Error),
     );
+    expect(deleteEvent).toHaveBeenCalledTimes(_name === '記録' ? 0 : 1);
   });
 });

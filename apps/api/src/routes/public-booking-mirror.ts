@@ -16,6 +16,7 @@ import {
   BookingMirrorError,
   type GoogleSlot,
 } from '../lib/google-booking-mirror.js';
+import { waitAtMost } from '../lib/wait-at-most.js';
 import { assertE2EMockSafe } from '../lib/e2e-guard.js';
 import { pickOwnerDisplayName } from '../lib/owner-display-name.js';
 import {
@@ -35,6 +36,8 @@ import type {
 } from '@calendar-hub/shared';
 
 export const publicBookingMirrorRoutes = new Hono();
+
+const NOTIFICATION_WAIT_MS = 8_000;
 
 type LinkResult =
   | { link: BookingMirrorLink; error: null; statusCode: null }
@@ -296,16 +299,23 @@ publicBookingMirrorRoutes.post('/:linkId/book', async (c) => {
       return pickOwnerDisplayName(undefined);
     }),
   ]);
-  sendBookingNotificationsAsync(
-    link,
-    bookingId,
-    body.guestName,
-    body.guestEmail,
-    body.guestMessage,
-    slotStart,
-    slotEnd,
-    ownerDisplayName,
-    blockEventResult,
+  // 応答後の処理は完走が保証されないので、通知も上限つきで待つ
+  await waitAtMost(
+    sendBookingNotifications(
+      link,
+      bookingId,
+      body.guestName,
+      body.guestEmail,
+      body.guestMessage,
+      slotStart,
+      slotEnd,
+      ownerDisplayName,
+      blockEventResult,
+    ).catch((err) => {
+      console.error(`Failed to send booking notifications for ${bookingId}:`, err);
+    }),
+    NOTIFICATION_WAIT_MS,
+    `notification for booking ${bookingId}`,
   );
 
   return c.json(
@@ -397,9 +407,9 @@ async function createAndRecordBlockEvent(
   return result;
 }
 
-// --- 非同期処理 ---
+// --- 通知 ---
 
-function sendBookingNotificationsAsync(
+async function sendBookingNotifications(
   link: BookingMirrorLink,
   bookingId: string,
   guestName: string,
@@ -409,89 +419,87 @@ function sendBookingNotificationsAsync(
   slotEnd: Date,
   ownerDisplayName: string,
   blockEventResult: BlockEventResult | null,
-) {
-  (async () => {
-    const db = getDb();
-    const accounts = await listConnectedAccounts(link.ownerUid);
-    const googleAccount = accounts.find((a) => a.provider === 'google' && a.isActive);
+): Promise<void> {
+  const db = getDb();
+  const accounts = await listConnectedAccounts(link.ownerUid);
+  const googleAccount = accounts.find((a) => a.provider === 'google' && a.isActive);
 
-    if (!googleAccount) {
-      console.error(`No Google account for booking notification: ${bookingId}`);
-      return;
-    }
+  if (!googleAccount) {
+    console.error(`No Google account for booking notification: ${bookingId}`);
+    return;
+  }
 
-    let auth: { email: string; accessToken: string };
-    if (process.env.E2E_MAIL_MOCK === '1') {
-      assertE2EMockSafe('E2E_MAIL_MOCK');
-      auth = { email: googleAccount.email, accessToken: 'e2e-mock-token' };
-    } else {
-      try {
-        const refreshToken = await getRefreshToken(link.ownerUid, googleAccount.id);
-        if (!refreshToken) {
-          logMailFailure(
-            { context: 'booking-mirror-auth', recipient: link.notificationEmail },
-            new Error('no_refresh_token_stored'),
-          );
-          return;
-        }
-        const tokens = await refreshAccessToken(refreshToken);
-        if (!tokens.access_token) {
-          logMailFailure(
-            { context: 'booking-mirror-auth', recipient: link.notificationEmail },
-            new Error('empty_access_token'),
-          );
-          return;
-        }
-        auth = { email: googleAccount.email, accessToken: tokens.access_token };
-      } catch (err) {
-        logMailFailure({ context: 'booking-mirror-auth', recipient: link.notificationEmail }, err);
+  let auth: { email: string; accessToken: string };
+  if (process.env.E2E_MAIL_MOCK === '1') {
+    assertE2EMockSafe('E2E_MAIL_MOCK');
+    auth = { email: googleAccount.email, accessToken: 'e2e-mock-token' };
+  } else {
+    try {
+      const refreshToken = await getRefreshToken(link.ownerUid, googleAccount.id);
+      if (!refreshToken) {
+        logMailFailure(
+          { context: 'booking-mirror-auth', recipient: link.notificationEmail },
+          new Error('no_refresh_token_stored'),
+        );
         return;
       }
+      const tokens = await refreshAccessToken(refreshToken);
+      if (!tokens.access_token) {
+        logMailFailure(
+          { context: 'booking-mirror-auth', recipient: link.notificationEmail },
+          new Error('empty_access_token'),
+        );
+        return;
+      }
+      auth = { email: googleAccount.email, accessToken: tokens.access_token };
+    } catch (err) {
+      logMailFailure({ context: 'booking-mirror-auth', recipient: link.notificationEmail }, err);
+      return;
     }
+  }
 
-    // オーナー (= notificationEmail 宛) へ通知
-    const blockEventWarning = blockEventWarningFor(blockEventResult);
+  // オーナー (= notificationEmail 宛) へ通知
+  const blockEventWarning = blockEventWarningFor(blockEventResult);
+  try {
+    await sendEmail(auth, {
+      to: link.notificationEmail,
+      subject: `新しい予約: ${link.title} - ${guestName}`,
+      html: buildBookingNotificationHtml({
+        linkTitle: link.title,
+        guestName,
+        guestEmail,
+        guestMessage,
+        slotStart,
+        slotEnd,
+        blockEventWarning,
+      }),
+      context: 'owner-notification',
+    });
+    await db.collection('bookings').doc(bookingId).update({ notificationSentToOwner: true });
+  } catch {
+    // sendEmail 内で [MAIL-FAIL] 出力済
+  }
+
+  // ゲストへ確認メール
+  if (guestEmail) {
     try {
+      const durationMinutes = Math.round((slotEnd.getTime() - slotStart.getTime()) / 60000);
       await sendEmail(auth, {
-        to: link.notificationEmail,
-        subject: `新しい予約: ${link.title} - ${guestName}`,
-        html: buildBookingNotificationHtml({
+        to: guestEmail,
+        subject: `予約確認: ${link.title}`,
+        html: buildBookingConfirmationHtml({
           linkTitle: link.title,
+          ownerDisplayName,
           guestName,
-          guestEmail,
-          guestMessage,
           slotStart,
           slotEnd,
-          blockEventWarning,
+          durationMinutes,
         }),
-        context: 'owner-notification',
+        context: 'guest-confirmation',
       });
-      await db.collection('bookings').doc(bookingId).update({ notificationSentToOwner: true });
+      await db.collection('bookings').doc(bookingId).update({ notificationSentToGuest: true });
     } catch {
       // sendEmail 内で [MAIL-FAIL] 出力済
     }
-
-    // ゲストへ確認メール
-    if (guestEmail) {
-      try {
-        const durationMinutes = Math.round((slotEnd.getTime() - slotStart.getTime()) / 60000);
-        await sendEmail(auth, {
-          to: guestEmail,
-          subject: `予約確認: ${link.title}`,
-          html: buildBookingConfirmationHtml({
-            linkTitle: link.title,
-            ownerDisplayName,
-            guestName,
-            slotStart,
-            slotEnd,
-            durationMinutes,
-          }),
-          context: 'guest-confirmation',
-        });
-        await db.collection('bookings').doc(bookingId).update({ notificationSentToGuest: true });
-      } catch {
-        // sendEmail 内で [MAIL-FAIL] 出力済
-      }
-    }
-  })();
+  }
 }

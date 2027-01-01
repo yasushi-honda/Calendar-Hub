@@ -289,7 +289,11 @@ publicBookingMirrorRoutes.post('/:linkId/book', async (c) => {
     shouldCreateBlockEvent(link)
       ? createAndRecordBlockEvent(link, bookingId, scheduleId, slotStart, slotEnd)
       : Promise.resolve(null as BlockEventResult | null),
-    getOwnerDisplayName(link.ownerUid),
+    // ここで失敗させると、予定の作成を待たずに 500 になる
+    getOwnerDisplayName(link.ownerUid).catch((err) => {
+      console.error(`Failed to read owner name for booking ${bookingId}:`, err);
+      return pickOwnerDisplayName(undefined);
+    }),
   ]);
   sendBookingNotificationsAsync(
     link,

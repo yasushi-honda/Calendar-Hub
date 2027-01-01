@@ -7,6 +7,7 @@ const createAdapter = vi.fn(async () => ({ deleteEvent }));
 const createBlockEvent = vi.fn();
 let bookingStatus = 'confirmed';
 let failRecord = false;
+let failOwnerName = false;
 
 vi.mock('../lib/adapter-factory.js', () => ({ createAdapter }));
 vi.mock('../lib/block-event.js', () => ({ createBlockEvent }));
@@ -43,11 +44,14 @@ vi.mock('../lib/firebase-admin.js', () => {
   const query = { where: () => query, get: async () => ({ docs: [] }) };
   return {
     getDb: () => ({
-      collection: () => ({
+      collection: (name: string) => ({
         where: query.where,
         doc: (id: string) => ({
           path: id,
-          get: async () => ({ exists: true, id: 'link1', data: () => link }),
+          get: async () => {
+            if (failOwnerName && name === 'users') throw new Error('unavailable');
+            return { exists: true, id: 'link1', data: () => link };
+          },
           collection: () => ({ doc: () => ({ get: async () => ({ data: () => undefined }) }) }),
           update,
         }),
@@ -88,6 +92,7 @@ describe('予約ミラーの「予定あり」の記録', () => {
     vi.clearAllMocks();
     bookingStatus = 'confirmed';
     failRecord = false;
+    failOwnerName = false;
     createBlockEvent.mockResolvedValue({ status: 'created', eventId: 'blk1' });
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
@@ -119,6 +124,30 @@ describe('予約ミラーの「予定あり」の記録', () => {
       expect(createAdapter).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('予約が有効で作成に失敗した場合は、失敗を記録する', async () => {
+    createBlockEvent.mockResolvedValue({ status: 'failed', error: 'boom' });
+
+    await book();
+
+    expect(update).toHaveBeenCalledWith(expect.anything(), {
+      blockEventStatus: 'failed',
+      blockEventId: null,
+      blockCalendarId: 'blk-cal',
+      blockAccountId: 'google_blk',
+      blockEventError: 'boom',
+    });
+    expect(deleteEvent).not.toHaveBeenCalled();
+  });
+
+  it('表示名が読めなくても、予定を記録してから 201 を返す', async () => {
+    failOwnerName = true;
+
+    const res = await book();
+
+    expect(res.status).toBe(201);
+    expect(update).toHaveBeenCalled();
+  });
 
   it('作成に失敗していれば、キャンセル済みでも削除しない', async () => {
     createBlockEvent.mockResolvedValue({ status: 'failed', error: 'boom' });

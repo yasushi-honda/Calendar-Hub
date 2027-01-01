@@ -351,19 +351,33 @@ async function createAndRecordBlockEvent(
     );
   }
 
+  // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
+  const target = `account=${link.blockAccountId} calendar=${link.blockCalendarId} event=${
+    result.status === 'failed' ? 'none' : result.eventId
+  }`;
   try {
-    await getDb()
-      .collection('bookings')
-      .doc(bookingId)
-      .update({
+    const db = getDb();
+    const ref = db.collection('bookings').doc(bookingId);
+    const recorded = await db.runTransaction(async (tx) => {
+      const booking = await tx.get(ref);
+      if (booking.data()?.status !== 'confirmed') return false;
+      tx.update(ref, {
         blockEventStatus: result.status,
         blockEventId: result.status === 'failed' ? null : result.eventId,
         blockCalendarId: link.blockCalendarId,
         blockAccountId: link.blockAccountId,
         ...(result.status === 'failed' ? { blockEventError: result.error } : {}),
       });
+      return true;
+    });
+    // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
+    if (!recorded && result.status !== 'failed') {
+      const adapter = await createAdapter(link.ownerUid, link.blockAccountId!);
+      await adapter.deleteEvent(link.blockCalendarId!, result.eventId);
+    }
   } catch (err) {
-    console.error(`Failed to record blockEventStatus for booking ${bookingId}:`, err);
+    // 記録はコミット済みの可能性があるため、記録の失敗では予定を削除しない
+    console.error(`Block event may remain for booking ${bookingId}: ${target}`, err);
   }
 
   return result;

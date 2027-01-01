@@ -145,6 +145,23 @@ describe('PATCH /bookings/:bookingId/cancel のカレンダー予定削除', () 
     expect(createAdapter).not.toHaveBeenCalled();
   });
 
+  it('キャンセル直前に記録された「予定あり」も削除する', async () => {
+    booking.calendarEventId = null;
+    update.mockImplementationOnce(async () => {
+      booking = {
+        ...booking,
+        blockEventId: 'blk1',
+        blockAccountId: 'google_blk',
+        blockCalendarId: 'blk-cal',
+      };
+    });
+
+    await cancel();
+
+    expect(createAdapter).toHaveBeenCalledWith('owner1', 'google_blk');
+    expect(deleteEvent).toHaveBeenCalledWith('blk-cal', 'blk1');
+  });
+
   it('削除に失敗してもキャンセルは成立する', async () => {
     deleteEvent.mockRejectedValue(new Error('boom'));
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});

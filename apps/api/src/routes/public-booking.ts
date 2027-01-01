@@ -113,6 +113,8 @@ async function fetchOwnerEvents(
 
 // --- ルート ---
 
+const CREATE_EVENT_TIMEOUT_MS = 8_000;
+
 publicBookingRoutes.get('/:linkId', async (c) => {
   const res = await getActiveBookingLink(c.req.param('linkId'));
   if (!res.link) return c.json({ error: res.error }, res.statusCode);
@@ -352,19 +354,22 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
     throw err;
   }
 
-  const ownerDisplayName = await getOwnerDisplayName(link.ownerUid);
-
-  // 非同期処理（失敗してもbookingは確定済み）
-  if (shouldCreateCalendarEvent(link)) {
-    createCalendarEventAsync(
-      link,
-      bookingId,
-      body.guestName,
-      body.guestMessage,
-      slotStart,
-      slotEnd,
-    );
-  }
+  // 予定の作成は応答の前に終える。リクエスト課金の Cloud Run では、
+  // 応答後の処理が完走する保証がない。失敗しても booking は確定済み。
+  const [, ownerDisplayName] = await Promise.all([
+    shouldCreateCalendarEvent(link)
+      ? createAndRecordCalendarEvent(
+          link,
+          bookingId,
+          body.guestName,
+          body.guestMessage,
+          slotStart,
+          slotEnd,
+        )
+      : Promise.resolve(),
+    getOwnerDisplayName(link.ownerUid),
+  ]);
+  // 通知は非同期処理(失敗してもbookingは確定済み)
   sendBookingNotificationsAsync(
     link,
     bookingId,
@@ -391,61 +396,68 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
   );
 });
 
-// --- 非同期処理 ---
-
-function createCalendarEventAsync(
+async function createAndRecordCalendarEvent(
   link: BookingLink,
   bookingId: string,
   guestName: string,
   guestMessage: string | undefined,
   slotStart: Date,
   slotEnd: Date,
-) {
-  (async () => {
-    // 呼出側 (POST /:linkId/book) で null チェック済だが、型 narrowing のため再確認
-    if (!link.accountIdForEvent || !link.calendarIdForEvent) {
-      console.error(
-        `createCalendarEventAsync called with null IDs for booking ${bookingId} (link ${link.id})`,
-      );
-      return;
-    }
-    try {
-      const adapter = await createAdapter(link.ownerUid, link.accountIdForEvent);
-      const event = await adapter.createEvent(link.calendarIdForEvent, {
+): Promise<void> {
+  // 呼出側 (POST /:linkId/book) で null チェック済だが、型 narrowing のため再確認
+  if (!link.accountIdForEvent || !link.calendarIdForEvent) {
+    console.error(
+      `createAndRecordCalendarEvent called with null IDs for booking ${bookingId} (link ${link.id})`,
+    );
+    return;
+  }
+  try {
+    const adapter = await createAdapter(link.ownerUid, link.accountIdForEvent);
+    const event = await adapter.createEvent(
+      link.calendarIdForEvent,
+      {
         title: `${link.title} - ${guestName}`,
         description: guestMessage ?? `予約者: ${guestName}`,
         start: slotStart,
         end: slotEnd,
         isAllDay: false,
-      });
-      // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
-      const target = `account=${link.accountIdForEvent} calendar=${link.calendarIdForEvent} event=${event.originalId}`;
-      try {
-        const db = getDb();
-        const ref = db.collection('bookings').doc(bookingId);
-        const recorded = await db.runTransaction(async (tx) => {
-          const booking = await tx.get(ref);
-          if (booking.data()?.status !== 'confirmed') return false;
-          tx.update(ref, {
-            calendarEventId: event.id,
-            calendarEventAccountId: link.accountIdForEvent,
-            calendarEventCalendarId: link.calendarIdForEvent,
-          });
-          return true;
+      },
+      // 応答を待たせ続けないための上限
+      { signal: AbortSignal.timeout(CREATE_EVENT_TIMEOUT_MS) },
+    );
+    // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
+    const target = `account=${link.accountIdForEvent} calendar=${link.calendarIdForEvent} event=${event.originalId}`;
+    try {
+      const db = getDb();
+      const ref = db.collection('bookings').doc(bookingId);
+      const recorded = await db.runTransaction(async (tx) => {
+        const booking = await tx.get(ref);
+        if (booking.data()?.status !== 'confirmed') return false;
+        tx.update(ref, {
+          calendarEventId: event.id,
+          calendarEventAccountId: link.accountIdForEvent,
+          calendarEventCalendarId: link.calendarIdForEvent,
         });
-        // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
-        if (!recorded) {
-          await adapter.deleteEvent(link.calendarIdForEvent, event.originalId);
-        }
-      } catch (err) {
-        // 記録はコミット済みの可能性があるため、ここでは予定を削除しない
-        console.error(`Calendar event may remain for booking ${bookingId}: ${target}`, err);
+        return true;
+      });
+      // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
+      if (!recorded) {
+        await adapter.deleteEvent(link.calendarIdForEvent, event.originalId);
       }
     } catch (err) {
-      console.error(`Failed to create calendar event for booking ${bookingId}:`, err);
+      // 記録はコミット済みの可能性があるため、ここでは予定を削除しない
+      console.error(`Calendar event may remain for booking ${bookingId}: ${target}`, err);
     }
-  })();
+  } catch (err) {
+    // タイムアウトでは作成が成立している可能性があるため、書き込み先も残す
+    console.error(
+      `Failed to create calendar event for booking ${bookingId}: account=${link.accountIdForEvent} calendar=${link.calendarIdForEvent}`,
+      err,
+    );
+  }
 }
+
+// --- 非同期処理 ---
 
 function sendBookingNotificationsAsync(
   link: BookingLink,

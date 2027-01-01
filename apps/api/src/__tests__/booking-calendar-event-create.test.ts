@@ -138,4 +138,37 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
       ),
     );
   });
+
+  it('予定の作成と記録が終わるまで応答を返さない', async () => {
+    let finish!: (event: { id: string; originalId: string }) => void;
+    createEvent.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    let responded = false;
+
+    const pending = Promise.resolve(book()).then((res) => {
+      responded = true;
+      return res;
+    });
+    await vi.waitFor(() => expect(createEvent).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(responded).toBe(false);
+
+    finish({ id: 'google_evt1', originalId: 'evt1' });
+    expect((await pending).status).toBe(201);
+    expect(update).toHaveBeenCalled();
+  });
+
+  it('予定の作成にはタイムアウトを付け、失敗しても予約は成立する', async () => {
+    createEvent.mockRejectedValueOnce(new Error('timeout'));
+
+    const res = await book();
+
+    expect(res.status).toBe(201);
+    expect(createEvent).toHaveBeenCalledWith('cal1', expect.anything(), {
+      signal: expect.any(AbortSignal),
+    });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to create calendar event'),
+      expect.any(Error),
+    );
+  });
 });

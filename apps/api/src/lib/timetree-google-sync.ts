@@ -7,7 +7,7 @@ import { nanoid } from 'nanoid';
 /**
  * sync 完了後の整合性チェック。
  *
- * 健全: tt == taggedBefore + created - deleted
+ * 健全: tt == taggedBefore + created - deleted + untaggedMatched
  * 乖離: 何らかの理由でTT側の件数が反映できていない（静かな欠落疑い）
  *
  * 前提:
@@ -21,9 +21,11 @@ export function computeSyncGap(input: {
   taggedBefore: number;
   created: number;
   deleted: number;
+  /** タグのない予定と対応したため、作成もタグ付けもしなかった TT イベント数 */
+  untaggedMatched: number;
 }): { hasGap: boolean; diff: number } {
   const postSyncTagged = input.taggedBefore + input.created - input.deleted;
-  const diff = input.ttCount - postSyncTagged;
+  const diff = input.ttCount - postSyncTagged - input.untaggedMatched;
   return { hasGap: diff !== 0, diff };
 }
 
@@ -214,7 +216,10 @@ function needsContentUpdate(ttEvent: CalendarEvent, ggEvent: CalendarEvent): boo
 /**
  * TimeTree vs Google の差分検出（2段階マッチング）。
  * 1. timetreeIdタグベースマッチ（一次）
- * 2. title+start+endフォールバックマッチ（二次：未タグイベント用）
+ * 2. title+start+endフォールバックマッチ（二次：タグで対応が付かなかったもの）
+ *    - 同期済み（タグ付き）の予定: timetreeId タグを付け替える
+ *    - タグのない予定（手動の予定など）: 重複作成を避けるだけで、変更しない。
+ *      タグを付けると以後の上書き・削除の対象になってしまう
  */
 export function buildSyncActions(
   ttEvents: CalendarEvent[],
@@ -225,10 +230,12 @@ export function buildSyncActions(
   toCreate: SyncAction[];
   toUpdate: SyncAction[];
   toDelete: SyncAction[];
+  untaggedMatched: number;
 } {
   const toCreate: SyncAction[] = [];
   const toUpdate: SyncAction[] = [];
   const toDelete: SyncAction[] = [];
+  let untaggedMatched = 0;
 
   const matchedGoogleOriginalIds = new Set<string>();
   const ttTagMap = tagMap ?? new Map<string, CalendarEvent>();
@@ -242,48 +249,41 @@ export function buildSyncActions(
     else ggByKey.set(k, [e]);
   }
 
+  // 一次: timetreeIdタグでマッチ。フォールバックに一致先を奪われないよう、全件を先に確定する
+  const unmatchedTtEvents: CalendarEvent[] = [];
   for (const ttEvent of ttEvents) {
-    // 一次: timetreeIdタグでマッチ
     const taggedGgEvent = ttTagMap.get(ttEvent.originalId);
 
-    if (taggedGgEvent) {
-      matchedGoogleOriginalIds.add(taggedGgEvent.originalId);
-
-      if (needsContentUpdate(ttEvent, taggedGgEvent)) {
-        toUpdate.push({
-          type: 'update',
-          eventId: taggedGgEvent.originalId,
-          title: ttEvent.title,
-          timetreeId: ttEvent.originalId,
-          startTime: ttEvent.start,
-          endTime: ttEvent.end,
-          description: stripGoogleMeetMetadata(ttEvent.description) || undefined,
-          isAllDay: ttEvent.isAllDay,
-        });
-      }
+    if (!taggedGgEvent) {
+      unmatchedTtEvents.push(ttEvent);
       continue;
     }
 
-    // 二次: title+start+endフォールバックマッチ（同一キー複数対応）
-    const key = eventKey(ttEvent);
-    const candidates = ggByKey.get(key) ?? [];
-    const ggEvent = candidates.find((e) => !matchedGoogleOriginalIds.has(e.originalId));
+    matchedGoogleOriginalIds.add(taggedGgEvent.originalId);
 
-    if (ggEvent) {
-      matchedGoogleOriginalIds.add(ggEvent.originalId);
-
-      // 未タグイベントにtimetreeIdタグを付与するupdate
+    if (needsContentUpdate(ttEvent, taggedGgEvent)) {
       toUpdate.push({
         type: 'update',
-        eventId: ggEvent.originalId,
+        eventId: taggedGgEvent.originalId,
         title: ttEvent.title,
         timetreeId: ttEvent.originalId,
         startTime: ttEvent.start,
         endTime: ttEvent.end,
-        description: ttEvent.description,
+        description: stripGoogleMeetMetadata(ttEvent.description) || undefined,
         isAllDay: ttEvent.isAllDay,
       });
-    } else {
+    }
+  }
+
+  // 二次: title+start+endフォールバックマッチ（同一キー複数対応）
+  for (const ttEvent of unmatchedTtEvents) {
+    const candidates = (ggByKey.get(eventKey(ttEvent)) ?? []).filter(
+      (e) => !matchedGoogleOriginalIds.has(e.originalId),
+    );
+    const syncedEvent = candidates.find((e) => taggedGoogleIds.has(e.originalId));
+    const ggEvent = syncedEvent ?? candidates[0];
+
+    if (!ggEvent) {
       toCreate.push({
         type: 'create',
         title: ttEvent.title,
@@ -293,7 +293,27 @@ export function buildSyncActions(
         description: ttEvent.description,
         isAllDay: ttEvent.isAllDay,
       });
+      continue;
     }
+
+    matchedGoogleOriginalIds.add(ggEvent.originalId);
+
+    if (!syncedEvent) {
+      untaggedMatched++;
+      continue;
+    }
+
+    // timetreeId が変わった同期済み予定に、新しいタグを付け直す
+    toUpdate.push({
+      type: 'update',
+      eventId: syncedEvent.originalId,
+      title: ttEvent.title,
+      timetreeId: ttEvent.originalId,
+      startTime: ttEvent.start,
+      endTime: ttEvent.end,
+      description: ttEvent.description,
+      isAllDay: ttEvent.isAllDay,
+    });
   }
 
   // タグ付きGoogleイベントのうちマッチしなかったもの → 削除
@@ -314,7 +334,7 @@ export function buildSyncActions(
     }
   }
 
-  return { toCreate, toUpdate, toDelete };
+  return { toCreate, toUpdate, toDelete, untaggedMatched };
 }
 
 /**

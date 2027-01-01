@@ -27,7 +27,7 @@ Cloud Logging ベースのメトリクス + Cloud Monitoring アラートポリ�
 
 ```
 postSyncTagged = taggedBefore + stats.created - stats.deleted
-gap.diff = ttCount - postSyncTagged
+gap.diff = ttCount - postSyncTagged - untaggedMatched
 gap.hasGap = (gap.diff !== 0)
 ```
 
@@ -35,6 +35,8 @@ gap.hasGap = (gap.diff !== 0)
 - `diff < 0`: Google側に過剰タグ残存（delete漏れ or 外部要因）
 - ロジックは `packages`... ではなく `apps/api/src/lib/timetree-google-sync.ts` の純粋関数
   `computeSyncGap` として切り出し、ユニットテスト済み（境界値 ±1、全ゼロ、混合シナリオ）
+- `untaggedMatched`: タイトル・開始・終了がタグのない Google 予定（手動の予定など）と一致した TT
+  イベント数。手動の予定は変更せず、重複作成もしないため、欠落に数えない（2027-01 追加）
 
 ### 通知
 

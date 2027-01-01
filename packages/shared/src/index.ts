@@ -5,6 +5,7 @@ export {
   calculateFreeSlots,
   splitFreeIntoBookingSlots,
   earliestBookableStart,
+  checkBookingWindow,
   calculateBookingSlots,
   type FreeSlot,
   type FreeTimeOptions,

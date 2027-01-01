@@ -12,7 +12,7 @@ import {
   buildBookingConfirmationHtml,
 } from '../lib/email.js';
 import { logMailFailure } from '../lib/mail-fail.js';
-import { calculateBookingSlots } from '@calendar-hub/shared/free-time';
+import { calculateBookingSlots, checkBookingWindow } from '@calendar-hub/shared/free-time';
 import { BOOKING_LEAD_MINUTES, BOOKING_SLOT_STEP_MINUTES } from '@calendar-hub/shared';
 import type {
   CalendarEvent,
@@ -148,14 +148,14 @@ publicBookingRoutes.get('/:linkId/slots', async (c) => {
 
   if (dateParam) {
     rangeStart = new Date(dateParam);
-    rangeStart.setHours(0, 0, 0, 0);
+    rangeStart.setUTCHours(0, 0, 0, 0);
     rangeEnd = new Date(rangeStart);
-    rangeEnd.setDate(rangeEnd.getDate() + 1);
+    rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 1);
   } else {
     rangeStart = new Date(now);
-    rangeStart.setHours(0, 0, 0, 0);
+    rangeStart.setUTCHours(0, 0, 0, 0);
     rangeEnd = new Date(rangeStart);
-    rangeEnd.setDate(rangeEnd.getDate() + link.rangeDays);
+    rangeEnd.setUTCDate(rangeEnd.getUTCDate() + link.rangeDays);
   }
 
   if (rangeStart < now) rangeStart = now;
@@ -188,7 +188,23 @@ publicBookingRoutes.get('/:linkId/slots', async (c) => {
     stepMinutes: BOOKING_SLOT_STEP_MINUTES,
   });
 
-  return c.json({ slots, durationMinutes: link.durationMinutes, title: link.title });
+  // 一覧に出す枠は、確定時の検査を通るものだけにする (?date= 指定でずれないように)。
+  // 予定の取得中に締切を過ぎた枠を返さないよう、現在時刻は取り直す
+  const checkedAt = new Date();
+  const bookable = slots.filter(
+    (slot) =>
+      !checkBookingWindow({
+        slotStart: new Date(slot.start),
+        durationMinutes: link.durationMinutes,
+        now: checkedAt,
+        leadMinutes: BOOKING_LEAD_MINUTES,
+        rangeDays: link.rangeDays,
+        dayEndHour: link.freeTimeOptions.dayEndHour,
+        timezoneOffsetMinutes: JST_OFFSET,
+      }),
+  );
+
+  return c.json({ slots: bookable, durationMinutes: link.durationMinutes, title: link.title });
 });
 
 publicBookingRoutes.post('/:linkId/book', async (c) => {
@@ -246,6 +262,23 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
     slotHour >= link.freeTimeOptions.dayEndHour ||
     !link.availableDays.includes(slotDay)
   ) {
+    return c.json({ error: 'Slot is outside available hours/days' }, 400);
+  }
+
+  // 枠の表示と同じ範囲 (直前の締切・公開日数・営業終了) を、直接の POST にも適用する
+  const violation = checkBookingWindow({
+    slotStart,
+    durationMinutes: link.durationMinutes,
+    now: new Date(),
+    leadMinutes: BOOKING_LEAD_MINUTES,
+    rangeDays: link.rangeDays,
+    dayEndHour: link.freeTimeOptions.dayEndHour,
+    timezoneOffsetMinutes: JST_OFFSET_BOOK,
+  });
+  if (violation === 'too-soon') {
+    return c.json({ error: 'This time slot is no longer available' }, 409);
+  }
+  if (violation) {
     return c.json({ error: 'Slot is outside available hours/days' }, 400);
   }
 

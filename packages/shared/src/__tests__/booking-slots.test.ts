@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { calculateBookingSlots, type BookingSlotsInput } from '../free-time.js';
+import { calculateBookingSlots, type BookingSlotsInput, checkBookingWindow } from '../free-time.js';
 import type { CalendarEvent } from '../index.js';
 
 const JST = 540;
@@ -207,5 +207,76 @@ describe('calculateBookingSlots: rangeStart が「今」に切り詰められて
     const slots = run('2026-11-19T08:45:00', { dayStartHour: 0 });
     // 空きが「今」から始まっている(営業開始 0 時)。08:45 + 30 分 = 09:15 → 09:30
     expect(hhmm(slots[0].start)).toBe('09:30');
+  });
+});
+
+describe('checkBookingWindow - 確定時の検査', () => {
+  // 2026-06-01 (月) 10:00 JST
+  const now = new Date('2026-06-01T10:00:00+09:00');
+  const check = (start: string, durationMinutes = 60) =>
+    checkBookingWindow({
+      slotStart: new Date(start),
+      durationMinutes,
+      now,
+      leadMinutes: 30,
+      rangeDays: 7,
+      dayEndHour: 18,
+      timezoneOffsetMinutes: 540,
+    });
+
+  it('締切ちょうどは受け付け、1分でも内側なら too-soon', () => {
+    expect(check('2026-06-01T10:30:00+09:00')).toBeNull();
+    expect(check('2026-06-01T10:29:00+09:00')).toBe('too-soon');
+  });
+
+  it('公開日数の最終日は受け付け、その翌日は out-of-range', () => {
+    expect(check('2026-06-07T17:00:00+09:00')).toBeNull();
+    expect(check('2026-06-08T09:00:00+09:00')).toBe('out-of-range');
+  });
+
+  it('営業終了ちょうどに終わる枠は受け付け、超える枠は after-hours', () => {
+    expect(check('2026-06-02T17:00:00+09:00')).toBeNull();
+    expect(check('2026-06-02T17:01:00+09:00')).toBe('after-hours');
+  });
+
+  it('dayEndHour が 24 なら、日付が変わるところまで受け付ける', () => {
+    const input = {
+      now,
+      durationMinutes: 60,
+      leadMinutes: 30,
+      rangeDays: 7,
+      dayEndHour: 24,
+      timezoneOffsetMinutes: 540,
+    };
+    const at = (start: string) => checkBookingWindow({ ...input, slotStart: new Date(start) });
+    expect(at('2026-06-02T23:00:00+09:00')).toBeNull();
+    expect(at('2026-06-02T23:30:00+09:00')).toBe('after-hours');
+  });
+
+  // 枠の表示は UTC の日付で区切って公開日数を数える。確定時も同じ範囲にする
+  it('JST 0〜9時の実行でも、表示される最終日と同じ範囲になる', () => {
+    const early = new Date('2026-06-02T08:00:00+09:00'); // UTC では 6/1
+    const base = {
+      now: early,
+      durationMinutes: 60,
+      leadMinutes: 30,
+      rangeDays: 7,
+      dayStartHour: 8,
+      dayEndHour: 18,
+      timezoneOffsetMinutes: 540,
+    };
+    const offered = calculateBookingSlots({
+      ...base,
+      events: [],
+      rangeStart: early,
+      rangeEnd: new Date('2026-06-08T00:00:00Z'),
+      bufferMinutes: 0,
+      availableDays: [0, 1, 2, 3, 4, 5, 6],
+      stepMinutes: 30,
+    });
+    const last = offered.at(-1)!;
+    expect(checkBookingWindow({ ...base, slotStart: new Date(last.start) })).toBeNull();
+    const nextDay = new Date(new Date(last.start).getTime() + 24 * 60 * 60_000);
+    expect(checkBookingWindow({ ...base, slotStart: nextDay })).toBe('out-of-range');
   });
 });

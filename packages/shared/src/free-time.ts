@@ -279,3 +279,42 @@ export function calculateBookingSlots(input: BookingSlotsInput): BookingSlotResu
     (slot) => new Date(slot.start).getTime() >= cutoffMs,
   );
 }
+
+export interface BookingWindowInput {
+  slotStart: Date;
+  durationMinutes: number;
+  now: Date;
+  leadMinutes: number;
+  rangeDays: number;
+  dayEndHour: number;
+  timezoneOffsetMinutes: number;
+}
+
+export type BookingWindowViolation = 'too-soon' | 'out-of-range' | 'after-hours';
+
+/**
+ * 予約の確定時に、指定された開始時刻が公開している範囲内かを調べる。範囲内なら null。
+ * 開始の時間帯と曜日は呼び出し側で調べる。
+ *
+ * 枠の刻み位置との一致は求めない (当日の並びは現在時刻で動くため、表示後に送られた
+ * 正しい枠を拒否してしまう)。
+ */
+export function checkBookingWindow(input: BookingWindowInput): BookingWindowViolation | null {
+  const { slotStart, durationMinutes, now, leadMinutes, rangeDays } = input;
+  const DAY_MS = 24 * 60 * 60_000;
+  const offsetMs = input.timezoneOffsetMinutes * 60_000;
+
+  if (slotStart.getTime() < now.getTime() + leadMinutes * 60_000) return 'too-soon';
+
+  // 開始日 (現地の日付) の 0 時を UTC 表記で表したもの
+  const localDay = Math.floor((slotStart.getTime() + offsetMs) / DAY_MS) * DAY_MS;
+
+  // 枠の表示 (calculateFreeSlots) は、UTC の今日から rangeDays 日分の日付を対象にする
+  const today = Math.floor(now.getTime() / DAY_MS) * DAY_MS;
+  if (localDay >= today + rangeDays * DAY_MS) return 'out-of-range';
+
+  const dayEnd = localDay + input.dayEndHour * 60 * 60_000 - offsetMs;
+  if (slotStart.getTime() + durationMinutes * 60_000 > dayEnd) return 'after-hours';
+
+  return null;
+}

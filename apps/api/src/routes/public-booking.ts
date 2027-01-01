@@ -525,44 +525,51 @@ async function sendBookingNotifications(
   }
 
   // オーナーへ通知（独立try-catch: error-handling.mdルール遵守）
-  try {
-    await sendEmail(auth, {
-      to: googleAccount.email,
-      subject: `新しい予約: ${link.title} - ${guestName}`,
-      html: buildBookingNotificationHtml({
-        linkTitle: link.title,
-        guestName,
-        guestEmail,
-        guestMessage,
-        slotStart,
-        slotEnd,
-      }),
-      context: 'owner-notification',
-    });
-    await db.collection('bookings').doc(bookingId).update({ notificationSentToOwner: true });
-  } catch {
-    // sendEmail が context 指定済のため内部で [MAIL-FAIL] 出力済。ここではスタックを握り潰さず無視。
-  }
-
-  // ゲストへ確認メール（独立try-catch）
-  if (guestEmail) {
+  // 片方が詰まっても他方は送れるように、並行して送る
+  const ownerDelivery = async () => {
     try {
       await sendEmail(auth, {
-        to: guestEmail,
-        subject: `予約確認: ${link.title}`,
-        html: buildBookingConfirmationHtml({
+        to: googleAccount.email,
+        subject: `新しい予約: ${link.title} - ${guestName}`,
+        html: buildBookingNotificationHtml({
           linkTitle: link.title,
-          ownerDisplayName,
           guestName,
+          guestEmail,
+          guestMessage,
           slotStart,
           slotEnd,
-          durationMinutes: link.durationMinutes,
         }),
-        context: 'guest-confirmation',
+        context: 'owner-notification',
       });
-      await db.collection('bookings').doc(bookingId).update({ notificationSentToGuest: true });
+      await db.collection('bookings').doc(bookingId).update({ notificationSentToOwner: true });
     } catch {
-      // sendEmail 内で [MAIL-FAIL] 出力済
+      // sendEmail が context 指定済のため内部で [MAIL-FAIL] 出力済。ここではスタックを握り潰さず無視。
     }
-  }
+  };
+
+  // ゲストへ確認メール（独立try-catch）
+  const guestDelivery = async () => {
+    if (guestEmail) {
+      try {
+        await sendEmail(auth, {
+          to: guestEmail,
+          subject: `予約確認: ${link.title}`,
+          html: buildBookingConfirmationHtml({
+            linkTitle: link.title,
+            ownerDisplayName,
+            guestName,
+            slotStart,
+            slotEnd,
+            durationMinutes: link.durationMinutes,
+          }),
+          context: 'guest-confirmation',
+        });
+        await db.collection('bookings').doc(bookingId).update({ notificationSentToGuest: true });
+      } catch {
+        // sendEmail 内で [MAIL-FAIL] 出力済
+      }
+    }
+  };
+
+  await Promise.all([ownerDelivery(), guestDelivery()]);
 }

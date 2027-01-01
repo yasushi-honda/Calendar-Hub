@@ -114,12 +114,12 @@ describe.each([
       responded = true;
       return res;
     });
-    // 主催者、予約者の順に、1 通ずつ完了させる
-    for (const count of [1, 2]) {
-      await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(count));
+    // 主催者宛が詰まっていても予約者宛は送り始め、両方が終わるまで応答しない
+    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2));
+    for (const done of [finish[1]!, finish[0]!]) {
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(responded).toBe(false);
-      finish[count - 1]!();
+      done();
     }
 
     expect((await pending).status).toBe(201);

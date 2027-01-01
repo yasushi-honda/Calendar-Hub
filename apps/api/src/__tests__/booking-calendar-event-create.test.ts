@@ -157,17 +157,36 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
     expect(update).toHaveBeenCalled();
   });
 
-  it('予定の作成にはタイムアウトを付け、失敗しても予約は成立する', async () => {
-    createEvent.mockRejectedValueOnce(new Error('timeout'));
+  it('作成が終わらなくても 8 秒で応答し、中断せずに後から記録する', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let finish!: (event: { id: string; originalId: string }) => void;
+      createEvent.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+
+      const pending = Promise.resolve(book());
+      await vi.waitFor(() => expect(createEvent).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(8_000);
+
+      expect((await pending).status).toBe(201);
+      expect(update).not.toHaveBeenCalled();
+      // 中断すると、作成済みなのに記録のない予定が残りうる
+      expect(createEvent.mock.calls[0]).toHaveLength(2);
+
+      finish({ id: 'google_evt1', originalId: 'evt1' });
+      await vi.waitFor(() => expect(update).toHaveBeenCalled());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('予定の作成に失敗しても予約は成立し、書き込み先をログに出す', async () => {
+    createEvent.mockRejectedValueOnce(new Error('boom'));
 
     const res = await book();
 
     expect(res.status).toBe(201);
-    expect(createEvent).toHaveBeenCalledWith('cal1', expect.anything(), {
-      signal: expect.any(AbortSignal),
-    });
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to create calendar event'),
+      expect.stringContaining('account=google_acc1 calendar=cal1'),
       expect.any(Error),
     );
   });

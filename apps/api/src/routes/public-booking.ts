@@ -113,7 +113,20 @@ async function fetchOwnerEvents(
 
 // --- ルート ---
 
-const CREATE_EVENT_TIMEOUT_MS = 8_000;
+const CALENDAR_EVENT_WAIT_MS = 8_000;
+
+/** work を中断せず、待つ時間だけを区切る */
+async function waitAtMost(work: Promise<void>, ms: number, onTimeout: () => void): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      onTimeout();
+      resolve();
+    }, ms);
+  });
+  await Promise.race([work, limit]);
+  clearTimeout(timer);
+}
 
 publicBookingRoutes.get('/:linkId', async (c) => {
   const res = await getActiveBookingLink(c.req.param('linkId'));
@@ -356,15 +369,21 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
 
   // 予定の作成は応答の前に終える。リクエスト課金の Cloud Run では、
   // 応答後の処理が完走する保証がない。失敗しても booking は確定済み。
+  // 予約者を待たせ続けないよう待つ時間には上限を置く。作成は中断しない
+  // (中断すると、作成済みなのに記録のない予定が残りうる)。
   const [, ownerDisplayName] = await Promise.all([
     shouldCreateCalendarEvent(link)
-      ? createAndRecordCalendarEvent(
-          link,
-          bookingId,
-          body.guestName,
-          body.guestMessage,
-          slotStart,
-          slotEnd,
+      ? waitAtMost(
+          createAndRecordCalendarEvent(
+            link,
+            bookingId,
+            body.guestName,
+            body.guestMessage,
+            slotStart,
+            slotEnd,
+          ),
+          CALENDAR_EVENT_WAIT_MS,
+          () => console.warn(`Calendar event still pending for booking ${bookingId}`),
         )
       : Promise.resolve(),
     getOwnerDisplayName(link.ownerUid),
@@ -413,18 +432,13 @@ async function createAndRecordCalendarEvent(
   }
   try {
     const adapter = await createAdapter(link.ownerUid, link.accountIdForEvent);
-    const event = await adapter.createEvent(
-      link.calendarIdForEvent,
-      {
-        title: `${link.title} - ${guestName}`,
-        description: guestMessage ?? `予約者: ${guestName}`,
-        start: slotStart,
-        end: slotEnd,
-        isAllDay: false,
-      },
-      // 応答を待たせ続けないための上限
-      { signal: AbortSignal.timeout(CREATE_EVENT_TIMEOUT_MS) },
-    );
+    const event = await adapter.createEvent(link.calendarIdForEvent, {
+      title: `${link.title} - ${guestName}`,
+      description: guestMessage ?? `予約者: ${guestName}`,
+      start: slotStart,
+      end: slotEnd,
+      isAllDay: false,
+    });
     // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
     const target = `account=${link.accountIdForEvent} calendar=${link.calendarIdForEvent} event=${event.originalId}`;
     try {
@@ -449,7 +463,7 @@ async function createAndRecordCalendarEvent(
       console.error(`Calendar event may remain for booking ${bookingId}: ${target}`, err);
     }
   } catch (err) {
-    // タイムアウトでは作成が成立している可能性があるため、書き込み先も残す
+    // 応答を受け取れなくても作成が成立している場合があるため、書き込み先も残す
     console.error(
       `Failed to create calendar event for booking ${bookingId}: account=${link.accountIdForEvent} calendar=${link.calendarIdForEvent}`,
       err,

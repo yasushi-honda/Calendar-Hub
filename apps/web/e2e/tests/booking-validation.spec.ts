@@ -55,6 +55,16 @@ test.describe('AC-E2E-3: バリデーション (営業時間外/過去/欠損)',
     });
   }
 
+  test('?date= で公開日数より先を指定しても、枠を返さない', async ({ request }) => {
+    const { linkId } = await seedStandardLinkAndOwner('window-slots');
+    const date = new Date(Date.now() + 40 * 24 * 60 * 60_000).toISOString().slice(0, 10);
+
+    const res = await request.get(`${API_BASE}/api/public/booking/${linkId}/slots?date=${date}`);
+
+    expect(res.status()).toBe(200);
+    expect((await res.json()).slots).toHaveLength(0);
+  });
+
   test('guestName 欠損 → 400', async ({ request }) => {
     const { linkId } = await seedStandardLinkAndOwner('missing-name');
 

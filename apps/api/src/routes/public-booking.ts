@@ -188,7 +188,21 @@ publicBookingRoutes.get('/:linkId/slots', async (c) => {
     stepMinutes: BOOKING_SLOT_STEP_MINUTES,
   });
 
-  return c.json({ slots, durationMinutes: link.durationMinutes, title: link.title });
+  // 一覧に出す枠は、確定時の検査を通るものだけにする (?date= 指定やホストの TZ でずれないように)
+  const bookable = slots.filter(
+    (slot) =>
+      !checkBookingWindow({
+        slotStart: new Date(slot.start),
+        durationMinutes: link.durationMinutes,
+        now,
+        leadMinutes: BOOKING_LEAD_MINUTES,
+        rangeDays: link.rangeDays,
+        dayEndHour: link.freeTimeOptions.dayEndHour,
+        timezoneOffsetMinutes: JST_OFFSET,
+      }),
+  );
+
+  return c.json({ slots: bookable, durationMinutes: link.durationMinutes, title: link.title });
 });
 
 publicBookingRoutes.post('/:linkId/book', async (c) => {

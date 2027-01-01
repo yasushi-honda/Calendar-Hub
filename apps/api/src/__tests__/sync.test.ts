@@ -260,6 +260,7 @@ describe('Sync Logic', () => {
       descriptionTtEmpty: 0,
       start: 0,
       end: 0,
+      retag: 0,
     };
 
     it('差分がなければ全項目 0', () => {
@@ -277,6 +278,19 @@ describe('Sync Logic', () => {
 
     it('TimeTree のメモが空で Google に説明がある場合は区別して数える', () => {
       expect(run({}, { description: 'memo' })).toEqual({ ...none, descriptionTtEmpty: 1 });
+    });
+
+    it('timetreeId の付け替えは retag として数え、内容の差分も数える', () => {
+      const ggEvent = createEvent({ originalId: 'gg-1', description: 'memo' });
+
+      const { diffCounts } = buildSyncActions(
+        [createEvent({ originalId: 'tt-new' })],
+        [ggEvent],
+        new Set(['gg-1']),
+        new Map([['tt-old', ggEvent]]),
+      );
+
+      expect(diffCounts).toEqual({ ...none, retag: 1, descriptionTtEmpty: 1 });
     });
   });
 

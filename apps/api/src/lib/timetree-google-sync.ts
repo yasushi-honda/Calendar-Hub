@@ -199,6 +199,8 @@ export interface SyncDiffCounts {
   descriptionTtEmpty: number;
   start: number;
   end: number;
+  /** timetreeId の付け替え */
+  retag: number;
 }
 
 /** イベント内容で差分のある項目を返す（空なら更新不要） */
@@ -253,6 +255,7 @@ export function buildSyncActions(
     descriptionTtEmpty: 0,
     start: 0,
     end: 0,
+    retag: 0,
   };
 
   const matchedGoogleOriginalIds = new Set<string>();
@@ -325,6 +328,8 @@ export function buildSyncActions(
     }
 
     // timetreeId が変わった同期済み予定に、新しいタグを付け直す
+    diffCounts.retag++;
+    for (const field of diffFields(ttEvent, syncedEvent)) diffCounts[field]++;
     toUpdate.push({
       type: 'update',
       eventId: syncedEvent.originalId,

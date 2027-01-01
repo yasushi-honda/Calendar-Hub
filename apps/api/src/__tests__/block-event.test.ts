@@ -173,3 +173,28 @@ describe('createBlockEvent の再試行', () => {
     expect(events.size).toBe(2);
   });
 });
+
+describe('createBlockEvent が失敗時に返す id', () => {
+  const rejected = Object.assign(new Error('forbidden'), { status: 403 });
+  const lost = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+
+  it('明確に拒否された場合は返さない (作成されていないので削除も不要)', async () => {
+    const createEvent = vi.fn().mockRejectedValue(rejected);
+
+    const result = await createBlockEvent(buildParams({ createEvent }));
+
+    expect(result).toEqual({ status: 'failed', error: 'forbidden' });
+  });
+
+  it.each([
+    ['応答が失われた後に拒否された', [lost, rejected]],
+    ['サーバーエラーで結果が分からない', [Object.assign(new Error('boom'), { status: 500 })]],
+  ])('%s場合は返す', async (_name, errors) => {
+    const createEvent = vi.fn();
+    for (const err of errors) createEvent.mockRejectedValueOnce(err);
+
+    const result = await createBlockEvent(buildParams({ createEvent }));
+
+    expect(result).toMatchObject({ status: 'failed', eventId: expect.any(String) });
+  });
+});

@@ -64,6 +64,13 @@ function isDuplicateError(err: unknown): boolean {
   return code === 409 || status === 409;
 }
 
+/** 4xx は Google が受け付けなかったことが確実 (応答なしや 5xx は結果が分からない) */
+function isRejected(err: unknown): boolean {
+  const { code, status } = (err ?? {}) as { code?: unknown; status?: unknown };
+  const httpStatus = typeof status === 'number' ? status : code;
+  return typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500;
+}
+
 export async function createBlockEvent(params: CreateBlockEventParams): Promise<BlockEventResult> {
   const { adapter, calendarId, scheduleId, slotStart, slotEnd } = params;
   const fetchSlots = params.fetchSlots ?? fetchAvailableSlots;
@@ -75,6 +82,8 @@ export async function createBlockEvent(params: CreateBlockEventParams): Promise<
   const eventId = randomUUID().replaceAll('-', '');
 
   let lastError: unknown;
+  // 一度でも結果が分からない失敗があれば、予定が作成されている可能性がある
+  let mayExist = false;
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
     try {
       let createdId = eventId;
@@ -98,6 +107,7 @@ export async function createBlockEvent(params: CreateBlockEventParams): Promise<
       return await verifySlotGone(createdId, scheduleId, slotStart, slotEnd, fetchSlots, sleep);
     } catch (err) {
       lastError = err;
+      mayExist ||= !isRejected(err);
       if (!isTransientError(err) || attempt === MAX_TRANSIENT_RETRIES) {
         break;
       }
@@ -107,7 +117,7 @@ export async function createBlockEvent(params: CreateBlockEventParams): Promise<
   return {
     status: 'failed',
     error: lastError instanceof Error ? lastError.message : String(lastError),
-    eventId,
+    ...(mayExist ? { eventId } : {}),
   };
 }
 

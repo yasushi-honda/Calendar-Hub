@@ -12,7 +12,7 @@ import {
   buildBookingConfirmationHtml,
 } from '../lib/email.js';
 import { logMailFailure } from '../lib/mail-fail.js';
-import { calculateBookingSlots } from '@calendar-hub/shared/free-time';
+import { calculateBookingSlots, checkBookingWindow } from '@calendar-hub/shared/free-time';
 import { BOOKING_LEAD_MINUTES, BOOKING_SLOT_STEP_MINUTES } from '@calendar-hub/shared';
 import type {
   CalendarEvent,
@@ -246,6 +246,23 @@ publicBookingRoutes.post('/:linkId/book', async (c) => {
     slotHour >= link.freeTimeOptions.dayEndHour ||
     !link.availableDays.includes(slotDay)
   ) {
+    return c.json({ error: 'Slot is outside available hours/days' }, 400);
+  }
+
+  // 枠の表示と同じ範囲 (直前の締切・公開日数・営業終了) を、直接の POST にも適用する
+  const violation = checkBookingWindow({
+    slotStart,
+    durationMinutes: link.durationMinutes,
+    now: new Date(),
+    leadMinutes: BOOKING_LEAD_MINUTES,
+    rangeDays: link.rangeDays,
+    dayEndHour: link.freeTimeOptions.dayEndHour,
+    timezoneOffsetMinutes: JST_OFFSET_BOOK,
+  });
+  if (violation === 'too-soon') {
+    return c.json({ error: 'This time slot is no longer available' }, 409);
+  }
+  if (violation) {
     return c.json({ error: 'Slot is outside available hours/days' }, 400);
   }
 

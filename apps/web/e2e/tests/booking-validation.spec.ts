@@ -34,6 +34,27 @@ test.describe('AC-E2E-3: バリデーション (営業時間外/過去/欠損)',
     expect(bookings).toHaveLength(0);
   });
 
+  for (const { name, daysAhead, utcHour, utcMinute } of [
+    { name: '公開日数より先', daysAhead: 40, utcHour: 5, utcMinute: 0 }, // 14:00 JST
+    { name: '営業終了をまたぐ', daysAhead: 1, utcHour: 13, utcMinute: 30 }, // 22:30 JST (終了 23:00)
+  ]) {
+    test(`${name} slot を POST → 400`, async ({ request }) => {
+      const { linkId, ownerUid } = await seedStandardLinkAndOwner('window');
+
+      const target = new Date();
+      target.setUTCDate(target.getUTCDate() + daysAhead);
+      target.setUTCHours(utcHour, utcMinute, 0, 0);
+
+      const res = await request.post(`${API_BASE}/api/public/booking/${linkId}/book`, {
+        data: { slotStart: target.toISOString(), guestName: name },
+      });
+
+      expect(res.status()).toBe(400);
+      expect((await res.json()).error).toMatch(/outside available hours/i);
+      expect(await getBookings(ownerUid)).toHaveLength(0);
+    });
+  }
+
   test('guestName 欠損 → 400', async ({ request }) => {
     const { linkId } = await seedStandardLinkAndOwner('missing-name');
 

@@ -3,6 +3,7 @@ import type { BookingMirrorLink } from '@calendar-hub/shared';
 import {
   buildBookingMirrorLinkFromFirestoreData,
   applyBookingMirrorLinkDefaults,
+  blockEventWarningFor,
   shouldCreateBlockEvent,
   validateBookingMirrorLinkInvariant,
   buildBookingMirrorLinkPatchUpdate,
@@ -313,5 +314,31 @@ describe('buildBookingMirrorLinkPatchUpdate (Partial Update: 更新対象外フ�
     expect(Object.keys(update).sort()).toEqual(['autoCreateBlockEvent', 'status']);
     expect(update.title).toBeUndefined();
     expect(update.blockCalendarId).toBeUndefined();
+  });
+});
+
+describe('blockEventWarningFor', () => {
+  it('作成されている可能性がある失敗では、確認せずに手動登録しないよう案内する', () => {
+    const warning = blockEventWarningFor({ status: 'failed', error: 'timeout', eventId: 'e1' });
+
+    expect(warning).toContain('カレンダーを確認');
+    expect(warning).toContain('無い場合');
+  });
+
+  it('作成されていない失敗では、手動登録を案内する', () => {
+    const warning = blockEventWarningFor({ status: 'failed', error: 'forbidden' });
+
+    expect(warning).toContain('失敗しました');
+    expect(warning).not.toContain('カレンダーを確認');
+  });
+
+  it('枠の消失を確認できない場合は、書き込み先の確認を案内する', () => {
+    const warning = blockEventWarningFor({ status: 'created_unverified', eventId: 'e1' });
+
+    expect(warning).toContain('書き込み先カレンダー');
+  });
+
+  it.each([null, { status: 'created', eventId: 'e1' } as const])('%j では何も出さない', (r) => {
+    expect(blockEventWarningFor(r)).toBeUndefined();
   });
 });

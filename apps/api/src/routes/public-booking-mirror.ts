@@ -21,6 +21,7 @@ import { pickOwnerDisplayName } from '../lib/owner-display-name.js';
 import {
   buildBookingMirrorLinkFromFirestoreData,
   shouldCreateBlockEvent,
+  blockEventWarningFor,
 } from '../lib/booking-mirror-link-utils.js';
 import { excludeOverlappingSlots } from '../lib/booking-mirror-slots.js';
 import { getConfirmedBookingEventsForOwner, OVERLAP_LOOKBACK_MS } from '../lib/booking-events.js';
@@ -449,12 +450,7 @@ function sendBookingNotificationsAsync(
     }
 
     // オーナー (= notificationEmail 宛) へ通知
-    const blockEventWarning =
-      blockEventResult?.status === 'created_unverified'
-        ? 'Google カレンダーに「予定あり」を作成しましたが、予約スケジュール側の枠消失を確認できませんでした。書き込み先カレンダーの設定をご確認ください。'
-        : blockEventResult?.status === 'failed'
-          ? 'Google カレンダーへの「予定あり」自動登録に失敗しました。下のボタンから手動で登録してください。'
-          : undefined;
+    const blockEventWarning = blockEventWarningFor(blockEventResult);
     try {
       await sendEmail(auth, {
         to: link.notificationEmail,

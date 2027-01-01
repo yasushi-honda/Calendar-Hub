@@ -55,14 +55,31 @@ test.describe('AC-E2E-3: バリデーション (営業時間外/過去/欠損)',
     });
   }
 
+  test('締切 (30分前) を過ぎた slot を POST → 409', async ({ request }) => {
+    // 終日受け付けるリンクにして、実行時刻によらず締切だけで拒否されるようにする
+    const { linkId, ownerUid } = await seedStandardLinkAndOwner('too-soon', {
+      freeTimeOptions: { dayStartHour: 0, dayEndHour: 24 },
+    });
+
+    const res = await request.post(`${API_BASE}/api/public/booking/${linkId}/book`, {
+      data: { slotStart: new Date(Date.now() + 10 * 60_000).toISOString(), guestName: 'Soon' },
+    });
+
+    expect(res.status()).toBe(409);
+    expect(await getBookings(ownerUid)).toHaveLength(0);
+  });
+
   test('?date= で公開日数より先を指定しても、枠を返さない', async ({ request }) => {
     const { linkId } = await seedStandardLinkAndOwner('window-slots');
-    const date = new Date(Date.now() + 40 * 24 * 60 * 60_000).toISOString().slice(0, 10);
+    const slotsAfter = async (days: number) => {
+      const date = new Date(Date.now() + days * 24 * 60 * 60_000).toISOString().slice(0, 10);
+      const res = await request.get(`${API_BASE}/api/public/booking/${linkId}/slots?date=${date}`);
+      expect(res.status()).toBe(200);
+      return (await res.json()).slots;
+    };
 
-    const res = await request.get(`${API_BASE}/api/public/booking/${linkId}/slots?date=${date}`);
-
-    expect(res.status()).toBe(200);
-    expect((await res.json()).slots).toHaveLength(0);
+    expect(await slotsAfter(1)).not.toHaveLength(0);
+    expect(await slotsAfter(40)).toHaveLength(0);
   });
 
   test('guestName 欠損 → 400', async ({ request }) => {

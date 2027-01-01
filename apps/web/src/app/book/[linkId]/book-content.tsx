@@ -233,10 +233,12 @@ export function BookContent() {
       setStep('confirmed');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Booking failed');
+      // 埋まった枠や締切を過ぎた枠が、選択画面に戻った直後に残らないようにする
+      refreshSlots();
     } finally {
       setSubmitting(false);
     }
-  }, [selectedSlot, guestName, guestEmail, guestMessage, linkId]);
+  }, [selectedSlot, guestName, guestEmail, guestMessage, linkId, refreshSlots]);
 
   if (loading) {
     return (

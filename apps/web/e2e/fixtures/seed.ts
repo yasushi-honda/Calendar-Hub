@@ -125,7 +125,10 @@ export interface StandardSeedResult {
   accountId: string;
 }
 
-export async function seedStandardLinkAndOwner(idSuffix: string): Promise<StandardSeedResult> {
+export async function seedStandardLinkAndOwner(
+  idSuffix: string,
+  overrides: Partial<SeedBookingLinkInput> = {},
+): Promise<StandardSeedResult> {
   const ownerUid = `e2e-owner-${idSuffix}`;
   const linkId = `e2e-link-${idSuffix}`;
   const accountId = 'google_e2e_mock';
@@ -147,6 +150,7 @@ export async function seedStandardLinkAndOwner(idSuffix: string): Promise<Standa
     calendarIdForEvent: 'primary',
     accountIdForEvent: accountId,
     calendarIdsForAvailability: null,
+    ...overrides,
   });
 
   return { ownerUid, linkId, accountId };

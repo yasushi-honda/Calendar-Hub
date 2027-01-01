@@ -272,12 +272,15 @@ bookingLinkRoutes.patch('/bookings/:bookingId/cancel', requireAuth, async (c) =>
   });
 
   // 通常予約で作成した予定の削除。block event と同じく、失敗してもキャンセルは成立させる。
-  if (bookingData.calendarEventId) {
-    try {
-      await deleteBookingCalendarEvent(user.uid, bookingData);
-    } catch (err) {
-      console.error(`Failed to delete calendar event for booking ${bookingId}:`, err);
+  // 予定の記録はキャンセルと並行しうるので、ステータス更新後に読み直す
+  // (更新後の記録は作成側が status を見て行わない)。
+  try {
+    const latest = (await ref.get()).data();
+    if (latest?.calendarEventId) {
+      await deleteBookingCalendarEvent(user.uid, latest);
     }
+  } catch (err) {
+    console.error(`Failed to delete calendar event for booking ${bookingId}:`, err);
   }
 
   // booking-mirror C1: block event (「予定あり」) の削除。キャンセル自体は成立済みなので

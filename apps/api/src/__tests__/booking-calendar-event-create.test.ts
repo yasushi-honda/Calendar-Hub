@@ -1,11 +1,13 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Hono } from 'hono';
 
 const update = vi.fn();
+const deleteEvent = vi.fn();
+let bookingStatus = 'confirmed';
 const createEvent = vi.fn().mockResolvedValue({ id: 'google_evt1', originalId: 'evt1' });
 
 vi.mock('../lib/adapter-factory.js', () => ({
-  createAdapter: vi.fn(async () => ({ createEvent })),
+  createAdapter: vi.fn(async () => ({ createEvent, deleteEvent })),
 }));
 vi.mock('../lib/token-store.js', () => ({
   listConnectedAccounts: vi.fn(async () => []),
@@ -45,34 +47,57 @@ vi.mock('../lib/firebase-admin.js', () => {
         }),
       }),
       runTransaction: async (fn: (tx: unknown) => Promise<void>) =>
-        fn({ get: async () => ({ docs: [] }), set: vi.fn() }),
+        fn({
+          get: async () => ({ docs: [], data: () => ({ status: bookingStatus }) }),
+          set: vi.fn(),
+          update,
+        }),
     }),
   };
 });
 
 const { publicBookingRoutes } = await import('../routes/public-booking.js');
 
-describe('POST /:linkId/book の書き込み先の記録', () => {
-  it('作成した予定の id と、書き込み先のアカウント・カレンダーを保存する', async () => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    // 明日の 12:00 JST
-    const slot = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    slot.setUTCHours(3, 0, 0, 0);
+const book = () => {
+  // 明日の 12:00 JST
+  const slot = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  slot.setUTCHours(3, 0, 0, 0);
 
-    const res = await new Hono().route('/', publicBookingRoutes).request('/link1/book', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ guestName: 'guest', slotStart: slot.toISOString() }),
-    });
+  return new Hono().route('/', publicBookingRoutes).request('/link1/book', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ guestName: 'guest', slotStart: slot.toISOString() }),
+  });
+};
+
+describe('POST /:linkId/book の予定作成と書き込み先の記録', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    bookingStatus = 'confirmed';
+    // 通知は対象外 (連携アカウントがないためのログを抑える)
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('作成した予定の id と、書き込み先のアカウント・カレンダーを保存する', async () => {
+    const res = await book();
 
     expect(res.status).toBe(201);
     await vi.waitFor(() =>
-      expect(update).toHaveBeenCalledWith({
+      expect(update).toHaveBeenCalledWith(expect.anything(), {
         calendarEventId: 'google_evt1',
         calendarEventAccountId: 'google_acc1',
         calendarEventCalendarId: 'cal1',
       }),
     );
-    log.mockRestore();
+    expect(deleteEvent).not.toHaveBeenCalled();
+  });
+
+  it('予定の作成中にキャンセルされた場合は、作った予定を削除して記録しない', async () => {
+    bookingStatus = 'cancelled_by_owner';
+
+    await book();
+
+    await vi.waitFor(() => expect(deleteEvent).toHaveBeenCalledWith('cal1', 'evt1'));
+    expect(update).not.toHaveBeenCalled();
   });
 });

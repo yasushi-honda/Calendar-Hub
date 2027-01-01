@@ -419,13 +419,23 @@ function createCalendarEventAsync(
         isAllDay: false,
       });
       const db = getDb();
-      await db.collection('bookings').doc(bookingId).update({
-        calendarEventId: event.id,
-        calendarEventAccountId: link.accountIdForEvent,
-        calendarEventCalendarId: link.calendarIdForEvent,
+      const ref = db.collection('bookings').doc(bookingId);
+      const recorded = await db.runTransaction(async (tx) => {
+        const booking = await tx.get(ref);
+        if (booking.data()?.status !== 'confirmed') return false;
+        tx.update(ref, {
+          calendarEventId: event.id,
+          calendarEventAccountId: link.accountIdForEvent,
+          calendarEventCalendarId: link.calendarIdForEvent,
+        });
+        return true;
       });
+      // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
+      if (!recorded) {
+        await adapter.deleteEvent(link.calendarIdForEvent, event.originalId);
+      }
     } catch (err) {
-      console.error(`Failed to create calendar event for booking ${bookingId}:`, err);
+      console.error(`Failed to create or record calendar event for booking ${bookingId}:`, err);
     }
   })();
 }

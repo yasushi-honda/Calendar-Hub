@@ -148,14 +148,14 @@ publicBookingRoutes.get('/:linkId/slots', async (c) => {
 
   if (dateParam) {
     rangeStart = new Date(dateParam);
-    rangeStart.setHours(0, 0, 0, 0);
+    rangeStart.setUTCHours(0, 0, 0, 0);
     rangeEnd = new Date(rangeStart);
-    rangeEnd.setDate(rangeEnd.getDate() + 1);
+    rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 1);
   } else {
     rangeStart = new Date(now);
-    rangeStart.setHours(0, 0, 0, 0);
+    rangeStart.setUTCHours(0, 0, 0, 0);
     rangeEnd = new Date(rangeStart);
-    rangeEnd.setDate(rangeEnd.getDate() + link.rangeDays);
+    rangeEnd.setUTCDate(rangeEnd.getUTCDate() + link.rangeDays);
   }
 
   if (rangeStart < now) rangeStart = now;
@@ -188,13 +188,15 @@ publicBookingRoutes.get('/:linkId/slots', async (c) => {
     stepMinutes: BOOKING_SLOT_STEP_MINUTES,
   });
 
-  // 一覧に出す枠は、確定時の検査を通るものだけにする (?date= 指定やホストの TZ でずれないように)
+  // 一覧に出す枠は、確定時の検査を通るものだけにする (?date= 指定でずれないように)。
+  // 予定の取得中に締切を過ぎた枠を返さないよう、現在時刻は取り直す
+  const checkedAt = new Date();
   const bookable = slots.filter(
     (slot) =>
       !checkBookingWindow({
         slotStart: new Date(slot.start),
         durationMinutes: link.durationMinutes,
-        now,
+        now: checkedAt,
         leadMinutes: BOOKING_LEAD_MINUTES,
         rangeDays: link.rangeDays,
         dayEndHour: link.freeTimeOptions.dayEndHour,

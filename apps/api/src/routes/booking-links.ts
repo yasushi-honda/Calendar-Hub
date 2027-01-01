@@ -275,8 +275,14 @@ bookingLinkRoutes.patch('/bookings/:bookingId/cancel', requireAuth, async (c) =>
   // 予定の記録はキャンセルと並行しうるので、ステータス更新後に読み直す
   // (更新後の記録は作成側が status を見て行わない)。
   try {
-    const latest = (await ref.get()).data();
-    if (latest?.calendarEventId) {
+    const latest = await ref
+      .get()
+      .then((snap) => snap.data() ?? bookingData)
+      .catch((err) => {
+        console.error(`Failed to reread booking ${bookingId}:`, err);
+        return bookingData;
+      });
+    if (latest.calendarEventId) {
       await deleteBookingCalendarEvent(user.uid, latest);
     }
   } catch (err) {

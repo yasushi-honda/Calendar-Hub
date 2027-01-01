@@ -6,6 +6,8 @@ const createAdapter = vi.fn();
 const update = vi.fn();
 let booking: Record<string, unknown>;
 let link: Record<string, unknown> | undefined;
+let failReread = false;
+let bookingReads = 0;
 
 vi.mock('../lib/adapter-factory.js', () => ({ createAdapter }));
 vi.mock('../middleware/auth.js', () => ({
@@ -22,6 +24,8 @@ vi.mock('../lib/firebase-admin.js', () => ({
     collection: (name: string) => ({
       doc: () => ({
         get: async () => {
+          if (name === 'bookings' && ++bookingReads > 1 && failReread)
+            throw new Error('unavailable');
           const data = name === 'bookings' ? booking : link;
           return { exists: data !== undefined, data: () => data };
         },
@@ -39,6 +43,8 @@ const cancel = () => app.request('/bookings/b1/cancel', { method: 'PATCH' });
 describe('PATCH /bookings/:bookingId/cancel のカレンダー予定削除', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    failReread = false;
+    bookingReads = 0;
     createAdapter.mockResolvedValue({ deleteEvent });
     booking = {
       ownerUid: 'owner1',
@@ -111,6 +117,15 @@ describe('PATCH /bookings/:bookingId/cancel のカレンダー予定削除', () 
     await cancel();
 
     expect(deleteEvent).toHaveBeenCalledWith('cal1', 'late');
+  });
+
+  it('読み直しに失敗しても、最初に読んだ記録で削除する', async () => {
+    failReread = true;
+
+    const res = await cancel();
+
+    expect(res.status).toBe(200);
+    expect(deleteEvent).toHaveBeenCalledWith('cal1', 'evt1');
   });
 
   it('削除に失敗してもキャンセルは成立する', async () => {

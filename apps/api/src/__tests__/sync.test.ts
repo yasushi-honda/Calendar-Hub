@@ -243,6 +243,43 @@ describe('Sync Logic', () => {
     });
   });
 
+  describe('buildSyncActions - 更新理由の内訳', () => {
+    const run = (tt: Partial<CalendarEvent>, gg: Partial<CalendarEvent>) => {
+      const ggEvent = createEvent({ originalId: 'gg-1', ...gg });
+      return buildSyncActions(
+        [createEvent({ originalId: 'tt-1', ...tt })],
+        [ggEvent],
+        new Set(['gg-1']),
+        new Map([['tt-1', ggEvent]]),
+      ).diffCounts;
+    };
+    const none = {
+      title: 0,
+      isAllDay: 0,
+      description: 0,
+      descriptionTtEmpty: 0,
+      start: 0,
+      end: 0,
+    };
+
+    it('差分がなければ全項目 0', () => {
+      expect(run({}, {})).toEqual(none);
+    });
+
+    it('違う項目だけを数える', () => {
+      const later = new Date('2026-03-24T11:00:00Z');
+      expect(run({ title: 'New', end: later }, {})).toEqual({ ...none, title: 1, end: 1 });
+      expect(run({ description: 'a' }, { description: 'b' })).toEqual({
+        ...none,
+        description: 1,
+      });
+    });
+
+    it('TimeTree のメモが空で Google に説明がある場合は区別して数える', () => {
+      expect(run({}, { description: 'memo' })).toEqual({ ...none, descriptionTtEmpty: 1 });
+    });
+  });
+
   describe('buildSyncActions - all-day events', () => {
     it('should include isAllDay flag in create actions', () => {
       const ttEvent = createEvent({

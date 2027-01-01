@@ -5,7 +5,7 @@ export async function waitAtMost(work: Promise<void>, ms: number, label: string)
     timer = setTimeout(() => {
       console.warn(`Still pending: ${label}`);
       // 完了ログがなければ、処理が打ち切られたと分かる
-      void work.then(() => console.log(`Work finished after response: ${label}`));
+      void work.then(() => console.log(`Work finished after the wait limit: ${label}`));
       resolve();
     }, ms);
   });

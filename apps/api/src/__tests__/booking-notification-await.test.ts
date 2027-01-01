@@ -106,21 +106,23 @@ describe.each([
   });
 
   it('主催者と予約者への送信が終わるまで応答を返さない', async () => {
-    let finish!: () => void;
-    sendEmail.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    const finish: Array<() => void> = [];
+    sendEmail.mockImplementation(() => new Promise<void>((resolve) => finish.push(resolve)));
     let responded = false;
 
     const pending = book(routes).then((res) => {
       responded = true;
       return res;
     });
-    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(responded).toBe(false);
+    // 主催者、予約者の順に、1 通ずつ完了させる
+    for (const count of [1, 2]) {
+      await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(count));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(responded).toBe(false);
+      finish[count - 1]!();
+    }
 
-    finish();
     expect((await pending).status).toBe(201);
-    expect(sendEmail).toHaveBeenCalledTimes(2);
   });
 
   it('送信が終わらなくても 8 秒で応答する', async () => {

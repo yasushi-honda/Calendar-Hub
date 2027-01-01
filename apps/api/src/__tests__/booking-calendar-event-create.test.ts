@@ -199,7 +199,7 @@ describe('POST /:linkId/book の予定作成と書き込み先の記録', () => 
       finish({ id: 'google_evt1', originalId: 'evt1' });
       await vi.waitFor(() => expect(update).toHaveBeenCalled());
       await vi.waitFor(() =>
-        expect(info).toHaveBeenCalledWith(expect.stringContaining('finished after response')),
+        expect(info).toHaveBeenCalledWith(expect.stringContaining('finished after the wait limit')),
       );
     } finally {
       vi.useRealTimers();

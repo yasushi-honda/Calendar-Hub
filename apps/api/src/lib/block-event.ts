@@ -117,7 +117,8 @@ export async function createBlockEvent(params: CreateBlockEventParams): Promise<
   return {
     status: 'failed',
     error: lastError instanceof Error ? lastError.message : String(lastError),
-    ...(mayExist ? { eventId } : {}),
+    // 指定した id を使うのは Google だけ。他のアダプタの予定はこの id を持たない
+    ...(mayExist && adapter.provider === 'google' ? { eventId } : {}),
   };
 }
 

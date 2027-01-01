@@ -7,6 +7,7 @@ const SLOT_END = new Date('2026-07-27T02:00:00.000Z');
 const SLOT_START_UNIX = Math.floor(SLOT_START.getTime() / 1000);
 
 function buildParams(overrides: {
+  provider?: CalendarAdapter['provider'];
   createEvent: CalendarAdapter['createEvent'];
   fetchSlots?: (
     scheduleId: string,
@@ -15,6 +16,7 @@ function buildParams(overrides: {
   ) => Promise<{ startUnix: number; durationMinutes: number }[]>;
 }) {
   const adapter = {
+    provider: overrides.provider ?? 'google',
     createEvent: overrides.createEvent,
     updateEvent: vi.fn(),
     deleteEvent: vi.fn(),
@@ -196,5 +198,15 @@ describe('createBlockEvent が失敗時に返す id', () => {
     const result = await createBlockEvent(buildParams({ createEvent }));
 
     expect(result).toMatchObject({ status: 'failed', eventId: expect.any(String) });
+  });
+});
+
+describe('id の指定に対応しないアダプタ', () => {
+  it('作成されたか分からない失敗でも、存在しない id は返さない', async () => {
+    const createEvent = vi.fn().mockRejectedValue(new Error('TimeTree createEvent failed: 403'));
+
+    const result = await createBlockEvent(buildParams({ createEvent, provider: 'timetree' }));
+
+    expect(result).toEqual({ status: 'failed', error: 'TimeTree createEvent failed: 403' });
   });
 });

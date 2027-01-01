@@ -15,6 +15,8 @@ export interface EventExtendedProperties {
 }
 
 export interface CreateEventInput {
+  /** 再送しても重複しないように呼び出し側が決める id (base32hex、5 文字以上)。Google のみ対応 */
+  id?: string;
   title: string;
   description?: string;
   start: Date;

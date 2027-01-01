@@ -1,5 +1,6 @@
 import type { DocumentData } from 'firebase-admin/firestore';
 import type { BookingMirrorLink, UpdateBookingMirrorLinkInput } from '@calendar-hub/shared';
+import type { BlockEventResult } from './block-event.js';
 import { validateCalendarTargetInvariant } from './calendar-target-invariant.js';
 
 /**
@@ -42,6 +43,18 @@ export function applyBookingMirrorLinkDefaults(
     blockCalendarId: (data.blockCalendarId as string | null | undefined) ?? null,
     blockAccountId: (data.blockAccountId as string | null | undefined) ?? null,
   };
+}
+
+/** 主催者への通知メールに載せる、「予定あり」の自動登録に関する注意文 */
+export function blockEventWarningFor(result: BlockEventResult | null): string | undefined {
+  if (result?.status === 'created_unverified') {
+    return 'Google カレンダーに「予定あり」を作成しましたが、予約スケジュール側の枠消失を確認できませんでした。書き込み先カレンダーの設定をご確認ください。';
+  }
+  if (result?.status !== 'failed') return undefined;
+  // eventId がある失敗は作成されている場合があり、そのまま手動登録すると重複する
+  return result.eventId
+    ? 'Google カレンダーへの「予定あり」自動登録を確認できませんでした。先にカレンダーを確認し、予定が無い場合のみ下のボタンから登録してください。'
+    : 'Google カレンダーへの「予定あり」自動登録に失敗しました。下のボタンから手動で登録してください。';
 }
 
 /**

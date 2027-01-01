@@ -21,6 +21,7 @@ import { pickOwnerDisplayName } from '../lib/owner-display-name.js';
 import {
   buildBookingMirrorLinkFromFirestoreData,
   shouldCreateBlockEvent,
+  blockEventWarningFor,
 } from '../lib/booking-mirror-link-utils.js';
 import { excludeOverlappingSlots } from '../lib/booking-mirror-slots.js';
 import { getConfirmedBookingEventsForOwner, OVERLAP_LOOKBACK_MS } from '../lib/booking-events.js';
@@ -347,6 +348,7 @@ async function createAndRecordBlockEvent(
       slotEnd,
     });
   } catch (err) {
+    // adapter を作れなかった場合。予定は作成されていないので id はない
     result = { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }
 
@@ -365,7 +367,7 @@ async function createAndRecordBlockEvent(
 
   // 以降で失敗すると予定が残るので、手作業で特定できる情報をログに出す
   const target = `account=${link.blockAccountId} calendar=${link.blockCalendarId} event=${
-    result.status === 'failed' ? 'none' : result.eventId
+    result.eventId ?? 'none'
   }`;
   try {
     const db = getDb();
@@ -375,7 +377,7 @@ async function createAndRecordBlockEvent(
       if (booking.data()?.status !== 'confirmed') return false;
       tx.update(ref, {
         blockEventStatus: result.status,
-        blockEventId: result.status === 'failed' ? null : result.eventId,
+        blockEventId: result.eventId ?? null,
         blockCalendarId: link.blockCalendarId,
         blockAccountId: link.blockAccountId,
         ...(result.status === 'failed' ? { blockEventError: result.error } : {}),
@@ -383,8 +385,8 @@ async function createAndRecordBlockEvent(
       return true;
     });
     // 作成中にキャンセルされた予定は、キャンセル側から見えないのでここで削除する
-    if (!recorded && result.status !== 'failed') {
-      // 作成できた結果があるなら adapter もある
+    if (!recorded && result.eventId) {
+      // eventId があるなら adapter もある
       await adapter!.deleteEvent(link.blockCalendarId!, result.eventId);
     }
   } catch (err) {
@@ -448,12 +450,7 @@ function sendBookingNotificationsAsync(
     }
 
     // オーナー (= notificationEmail 宛) へ通知
-    const blockEventWarning =
-      blockEventResult?.status === 'created_unverified'
-        ? 'Google カレンダーに「予定あり」を作成しましたが、予約スケジュール側の枠消失を確認できませんでした。書き込み先カレンダーの設定をご確認ください。'
-        : blockEventResult?.status === 'failed'
-          ? 'Google カレンダーへの「予定あり」自動登録に失敗しました。下のボタンから手動で登録してください。'
-          : undefined;
+    const blockEventWarning = blockEventWarningFor(blockEventResult);
     try {
       await sendEmail(auth, {
         to: link.notificationEmail,

@@ -65,7 +65,11 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     options?: CreateEventOptions,
   ): Promise<CalendarEvent> {
     const res = await this.calendar.events.insert(
-      { calendarId, requestBody: this.toGoogleEvent(event) },
+      // id は作成時にだけ指定できる (更新と共通の変換には含めない)
+      {
+        calendarId,
+        requestBody: { ...this.toGoogleEvent(event), ...(event.id ? { id: event.id } : {}) },
+      },
       { signal: options?.signal },
     );
     return this.toCalendarEvent(res.data, calendarId);

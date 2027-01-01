@@ -160,6 +160,27 @@ describe('予約ミラーの「予定あり」の記録', () => {
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('error=boom'));
   });
 
+  it('失敗しても id があれば、取消に備えて記録する', async () => {
+    createBlockEvent.mockResolvedValue({ status: 'failed', error: 'timeout', eventId: 'blk1' });
+
+    await book();
+
+    expect(update).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ blockEventStatus: 'failed', blockEventId: 'blk1' }),
+    );
+    expect(deleteEvent).not.toHaveBeenCalled();
+  });
+
+  it('失敗でも id があれば、作成中にキャンセルされた予定を削除する', async () => {
+    createBlockEvent.mockResolvedValue({ status: 'failed', error: 'timeout', eventId: 'blk1' });
+    bookingStatus = 'cancelled_by_owner';
+
+    await book();
+
+    expect(deleteEvent).toHaveBeenCalledWith('blk-cal', 'blk1');
+  });
+
   it.each([
     ['記録', () => (failRecord = true)],
     [

@@ -61,7 +61,10 @@ aiRoutes.post('/suggest', requireAuth, async (c) => {
     .sort((a, b) => a.start.getTime() - b.start.getTime());
 
   // 空き時間算出
-  const freeSlots = calculateFreeSlots(allEvents, new Date(timeMin), new Date(timeMax));
+  // サーバーはUTCで動作するため、JST (UTC+9) オフセットを指定
+  const freeSlots = calculateFreeSlots(allEvents, new Date(timeMin), new Date(timeMax), {
+    timezoneOffsetMinutes: 540,
+  });
 
   // AI提案生成
   const result = await generateSuggestions({

@@ -635,16 +635,23 @@ describe('TimeTreeAdapter - 終日予定の日付', () => {
   it.each([
     ['isAllDay あり', { isAllDay: true }],
     ['isAllDay なし (既存の予定が終日)', {}],
-  ])('部分更新 (%s): 終了だけを最終日に変換する', async (_label, flag) => {
+  ])('部分更新 (%s): 終了を最終日に変換し、開始は保つ', async (_label, flag) => {
     const sent = await update({ ...flag, end: jst('2027-02-03') });
-    expect(sent.end_at).toBe(utc('2027-02-02'));
-    expect(sent).not.toHaveProperty('start_at');
+    expect(sent).toMatchObject({ start_at: utc('2027-01-31'), end_at: utc('2027-02-02') });
   });
 
-  it('部分更新: 開始だけを変換する', async () => {
+  it('部分更新: 開始だけを変えても、最終日は保つ', async () => {
     const sent = await update({ start: jst('2027-01-30') });
-    expect(sent.start_at).toBe(utc('2027-01-30'));
-    expect(sent).not.toHaveProperty('end_at');
+    expect(sent).toMatchObject({ start_at: utc('2027-01-30'), end_at: utc('2027-02-01') });
+  });
+
+  it('時間指定から終日へ切り替えるとき、指定のない側も変換する', async () => {
+    const sent = await update({ isAllDay: true, end: jst('2027-02-03') }, false);
+    expect(sent).toMatchObject({
+      all_day: true,
+      start_at: utc('2027-01-31'),
+      end_at: utc('2027-02-02'),
+    });
   });
 
   it('部分更新: 既存が時間指定なら変換しない', async () => {

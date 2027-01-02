@@ -388,16 +388,27 @@ export class TimeTreeAdapter implements CalendarAdapter {
     if (event.isAllDay !== undefined) body.all_day = event.isAllDay;
     if (event.location !== undefined) body.location = event.location;
 
-    if (event.start !== undefined || event.end !== undefined) {
-      // 終日かどうかで日付の送り方が変わるので、指定がなければ既存の予定に合わせる
-      const allDay = event.isAllDay ?? (await this.findRawEvent(calendarId, eventId)).all_day;
-      if (event.start !== undefined) {
-        body.start_at = allDay ? toTimeTreeAllDayStart(event.start) : event.start.getTime();
+    if (event.start !== undefined || event.end !== undefined || event.isAllDay !== undefined) {
+      // 終日かどうかで日付の送り方が変わる。指定のない項目は既存の予定で補い、範囲ごと変換する
+      let { start, end, isAllDay } = event;
+      if (start === undefined || end === undefined || isAllDay === undefined) {
+        const current = await this.findRawEvent(calendarId, eventId);
+        const range = toEventRange(current);
+        start ??= range.start;
+        end ??= range.end;
+        isAllDay ??= current.all_day;
       }
-      if (event.end !== undefined) {
-        body.end_at = allDay ? toTimeTreeAllDayEnd(event.end) : event.end.getTime();
+      if (isAllDay) {
+        const { startAt, endAt } = toTimeTreeAllDayRange(start, end);
+        Object.assign(body, {
+          start_at: startAt,
+          end_at: endAt,
+          start_timezone: 'UTC',
+          end_timezone: 'UTC',
+        });
+      } else {
+        Object.assign(body, { start_at: start.getTime(), end_at: end.getTime() });
       }
-      if (allDay) Object.assign(body, { start_timezone: 'UTC', end_timezone: 'UTC' });
     }
 
     const res = await this.fetchWithRetry(
@@ -464,19 +475,14 @@ export function toAllDayRange(startMs: number, endMs: number): { start: Date; en
   return { start: new Date(start), end: new Date(lastDay + ONE_DAY_MS) };
 }
 
-function toTimeTreeAllDayStart(start: Date): number {
-  return jstMidnight(start.getTime()) + JST_OFFSET_MS;
-}
-
-/** exclusive な終了日の暦日から 1 日引く (日付だけの指定は UTC 0:00 = JST 9:00 で届く) */
-function toTimeTreeAllDayEnd(end: Date): number {
-  return jstMidnight(end.getTime()) - ONE_DAY_MS + JST_OFFSET_MS;
-}
-
-/** toAllDayRange の逆変換 */
+/**
+ * toAllDayRange の逆変換。
+ * 終了日は exclusive の暦日から 1 日引く (日付だけの指定は UTC 0:00 = JST 9:00 で届く)
+ */
 export function toTimeTreeAllDayRange(start: Date, end: Date): { startAt: number; endAt: number } {
-  const startAt = toTimeTreeAllDayStart(start);
-  return { startAt, endAt: Math.max(toTimeTreeAllDayEnd(end), startAt) };
+  const startAt = jstMidnight(start.getTime()) + JST_OFFSET_MS;
+  const endAt = jstMidnight(end.getTime()) - ONE_DAY_MS + JST_OFFSET_MS;
+  return { startAt, endAt: Math.max(endAt, startAt) };
 }
 
 function toEventRange(raw: TimeTreeRawEvent): { start: Date; end: Date } {

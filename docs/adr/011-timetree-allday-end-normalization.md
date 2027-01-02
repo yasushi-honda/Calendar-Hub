@@ -159,4 +159,4 @@ export function normalizeAllDayEnd(startMs: number, endMs: number): number {
 
 ### 形式の変化の検知
 
-非公式 API の形式が変わると、日付がずれても件数は合うため `[SYNC-GAP]` では検知できない。終日予定の `start_at` / `end_at` が UTC 0:00 でない、終了が開始より前、数値でない場合は、取得のたびに `[TT-ALLDAY-FORMAT]` を警告ログに 1 行出す (件数・理由・予定 ID のみ)。通知 (アラートポリシー) は未設定。時刻の形を保ったまま意味が変わる場合 (終了日が exclusive になる等) は検知できない。
+非公式 API の形式が変わると、日付がずれても件数は合うため `[SYNC-GAP]` では検知できない。終日予定の `start_at` / `end_at` が UTC 0:00 でない、終了が開始より前、数値でない場合は、取得のたびに `[TT-ALLDAY-FORMAT]` を警告ログに 1 行出す (件数・理由・予定 ID のみ)。メール通知は `infra/alert-policies/tt-allday-format.yaml` で定義する (適用は `infra/setup-monitoring.sh`)。時刻の形を保ったまま意味が変わる場合 (終了日が exclusive になる等) は検知できない。

@@ -9,10 +9,11 @@ set -euo pipefail
 # cloud_run_revision リソースを明示指定する。
 #
 # 使用例:
-#   bash infra/inject-test-alert-log.sh              # 3種すべて注入
+#   bash infra/inject-test-alert-log.sh              # 全種類を注入
 #   bash infra/inject-test-alert-log.sh sync-gap     # SYNC-GAPのみ
 #   bash infra/inject-test-alert-log.sh sync-failed  # Sync failedのみ
 #   bash infra/inject-test-alert-log.sh rrule-skip   # RRULE-SKIPのみ
+#   bash infra/inject-test-alert-log.sh tt-allday-format  # TT-ALLDAY-FORMATのみ
 
 PROJECT_ID="${GCP_PROJECT_ID:-calendar-hub-prod}"
 SERVICE_NAME="${SERVICE_NAME:-calendar-hub-api}"
@@ -21,9 +22,9 @@ TARGET="${1:-all}"
 TEST_ID="e2e-$(date +%s)"
 
 case "$TARGET" in
-  all | sync-gap | sync-failed | rrule-skip | mail-fail) ;;
+  all | sync-gap | sync-failed | rrule-skip | mail-fail | tt-allday-format) ;;
   *)
-    echo "Usage: $0 [all|sync-gap|sync-failed|rrule-skip|mail-fail]" >&2
+    echo "Usage: $0 [all|sync-gap|sync-failed|rrule-skip|mail-fail|tt-allday-format]" >&2
     exit 2
     ;;
 esac
@@ -105,12 +106,18 @@ inject_mail_fail() {
   write_entry "[MAIL-FAIL] context=test-notification recipient=***@example.com kind=AUTH reason=oauth_error=invalid_grant injected for alert E2E verification TEST-${TEST_ID}"
 }
 
+inject_tt_allday_format() {
+  echo "-> [TT-ALLDAY-FORMAT] (発火目安: 最大1時間)"
+  write_entry "[TT-ALLDAY-FORMAT] calendar=TEST-${TEST_ID} count=1 injected for alert E2E verification"
+}
+
 case "$TARGET" in
   all)
     inject_sync_gap
     inject_sync_failed
     inject_rrule_skip
     inject_mail_fail
+    inject_tt_allday_format
     ;;
   sync-gap)
     inject_sync_gap
@@ -123,6 +130,9 @@ case "$TARGET" in
     ;;
   mail-fail)
     inject_mail_fail
+    ;;
+  tt-allday-format)
+    inject_tt_allday_format
     ;;
 esac
 

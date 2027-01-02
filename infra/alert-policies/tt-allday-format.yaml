@@ -1,0 +1,30 @@
+displayName: '[Calendar Hub] TimeTree all-day format unexpected'
+documentation:
+  content: |
+    TimeTree の終日予定が、想定と違う形式で返ってきた（`[TT-ALLDAY-FORMAT]` ログ）。
+    TimeTree は非公式 API のため、形式は予告なく変わりうる。放置すると、
+    Google 側の終日予定の日付や日数がずれる可能性がある。
+
+    対応:
+    - Cloud Loggingで `textPayload=~"^\[TT-ALLDAY-FORMAT\]"` を検索し、理由ごとの件数と
+      ids（先頭 5 件）を確認
+    - 該当する予定を TimeTree と Google で見比べ、日付のずれを確認
+    - 必要に応じて `packages/calendar-sdk/src/adapters/timetree.ts` の終日予定の変換を修正
+
+    限界: 時刻の形式が同じまま意味が変わる変化は検知できない。
+  mimeType: text/markdown
+combiner: OR
+conditions:
+  - displayName: 'tt_allday_format_count >= 1 in 1h'
+    conditionThreshold:
+      filter: 'metric.type="logging.googleapis.com/user/calendar_hub_tt_allday_format" AND resource.type="cloud_run_revision"'
+      comparison: COMPARISON_GT
+      thresholdValue: 0
+      duration: 0s
+      aggregations:
+        - alignmentPeriod: 3600s
+          perSeriesAligner: ALIGN_SUM
+          crossSeriesReducer: REDUCE_SUM
+alertStrategy:
+  autoClose: 86400s
+enabled: true

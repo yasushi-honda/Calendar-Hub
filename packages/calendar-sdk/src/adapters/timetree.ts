@@ -511,7 +511,7 @@ function warnUnexpectedAllDayFormat(calendarId: string, events: TimeTreeRawEvent
   if (ids.length === 0) return;
   const summary = [...reasons].map(([reason, n]) => `${reason}=${n}`).join(' ');
   console.warn(
-    `[TT-ALLDAY-FORMAT] calendar=${calendarId} count=${ids.length} ${summary} ids=${ids.slice(0, 5).join(',')}`,
+    `[TT-ALLDAY-FORMAT] calendar=${encodeURIComponent(calendarId)} count=${ids.length} ${summary} ids=${ids.slice(0, 5).map(encodeURIComponent).join(',')}`,
   );
 }
 

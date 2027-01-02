@@ -739,4 +739,10 @@ describe('TimeTreeAdapter - 終日予定の形式が想定と違うときの警�
       1,
     );
   });
+
+  it('ID に改行が混ざっていても、1 行で出す', async () => {
+    const messages = await run(rawEvent({ id: 'tt\nfake', start_at: day + 1, end_at: day + 1 }));
+    expect(messages[0]).not.toContain('\n');
+    expect(messages[0]).toContain('ids=tt%0Afake');
+  });
 });

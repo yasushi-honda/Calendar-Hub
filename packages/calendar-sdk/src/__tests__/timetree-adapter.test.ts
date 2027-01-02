@@ -716,4 +716,27 @@ describe('TimeTreeAdapter - 終日予定の形式が想定と違うときの警�
     expect(messages[0]).not.toContain('tt-5');
     expect(messages[0]).not.toContain('秘密の予定');
   });
+
+  it('部分更新で既存の予定を取得したときも警告する', async () => {
+    const bad = rawEvent({ start_at: day + 1, end_at: day + 1 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string) => ({
+        ok: true,
+        status: 200,
+        json: async () =>
+          String(url).includes('/events/sync') ? { events: [bad] } : { event: bad },
+      })),
+    );
+    await new TimeTreeAdapter(session, { accountId: TEST_ACCOUNT_ID }).updateEvent(
+      'cal-1',
+      'tt-1',
+      {
+        end: new Date('2027-02-02T00:00:00+09:00'),
+      },
+    );
+    expect(warn.mock.calls.filter((call) => String(call[0]).includes('[TT-ALLDAY'))).toHaveLength(
+      1,
+    );
+  });
 });

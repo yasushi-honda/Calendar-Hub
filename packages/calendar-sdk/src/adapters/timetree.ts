@@ -256,8 +256,6 @@ export class TimeTreeAdapter implements CalendarAdapter {
   async listEvents(calendarId: string, timeMin: Date, timeMax: Date): Promise<CalendarEvent[]> {
     const allEvents = await this.fetchRawEvents(calendarId);
 
-    warnUnexpectedAllDayFormat(calendarId, allEvents);
-
     const result: CalendarEvent[] = [];
 
     for (const ev of allEvents) {
@@ -341,6 +339,7 @@ export class TimeTreeAdapter implements CalendarAdapter {
       }
     }
 
+    warnUnexpectedAllDayFormat(calendarId, allEvents);
     return allEvents;
   }
 

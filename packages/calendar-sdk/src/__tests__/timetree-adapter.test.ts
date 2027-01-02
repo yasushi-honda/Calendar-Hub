@@ -660,3 +660,60 @@ describe('TimeTreeAdapter - 終日予定の日付', () => {
     expect(sent.end_at).toBe(end.getTime());
   });
 });
+
+describe('TimeTreeAdapter - 終日予定の形式が想定と違うときの警告 (ADR-011)', () => {
+  const warn = vi.fn();
+
+  beforeEach(() => {
+    warn.mockReset();
+    vi.spyOn(console, 'warn').mockImplementation(warn);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const run = async (...events: Record<string, unknown>[]) => {
+    stubFetch({ events });
+    await new TimeTreeAdapter(session, { accountId: TEST_ACCOUNT_ID }).listEvents(
+      'cal-1',
+      new Date('2026-12-01T00:00:00Z'),
+      new Date('2027-03-01T00:00:00Z'),
+    );
+    return warn.mock.calls.map((call) => String(call[0])).filter((m) => m.includes('[TT-ALLDAY'));
+  };
+  const day = utc('2027-01-31');
+
+  it('想定どおりの形式と時間指定の予定では、警告しない', async () => {
+    const messages = await run(
+      rawEvent({ start_at: day, end_at: day }),
+      rawEvent({ start_at: day, end_at: utc('2027-02-01') }),
+      rawEvent({ all_day: false, start_at: day + 1, end_at: day + 2 }),
+    );
+    expect(messages).toEqual([]);
+  });
+
+  it.each([
+    ['開始が UTC 0:00 でない', { start_at: day - 9 * 3600e3, end_at: day }, 'start-not-midnight'],
+    ['終了が UTC 0:00 でない', { start_at: day, end_at: day + 3600e3 }, 'end-not-midnight'],
+    ['終了が開始より前', { start_at: day, end_at: utc('2027-01-30') }, 'end-before-start'],
+    ['数値でない', { start_at: day, end_at: null }, 'not-a-number'],
+  ])('%s', async (_label, override, reason) => {
+    const messages = await run(rawEvent(override));
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain(`${reason}=1`);
+  });
+
+  it('1 回の取得につき 1 行にまとめ、件名は出さない', async () => {
+    const bad = { title: '秘密の予定', start_at: day + 1, end_at: day + 1 };
+    const messages = await run(
+      ...Array.from({ length: 7 }, (_, i) => rawEvent({ ...bad, id: `tt-${i}` })),
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain('count=7');
+    expect(messages[0]).toContain('ids=tt-0,tt-1,tt-2,tt-3,tt-4');
+    expect(messages[0]).not.toContain('tt-5');
+    expect(messages[0]).not.toContain('秘密の予定');
+  });
+});

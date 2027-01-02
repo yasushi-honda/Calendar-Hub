@@ -256,6 +256,8 @@ export class TimeTreeAdapter implements CalendarAdapter {
   async listEvents(calendarId: string, timeMin: Date, timeMax: Date): Promise<CalendarEvent[]> {
     const allEvents = await this.fetchRawEvents(calendarId);
 
+    warnUnexpectedAllDayFormat(calendarId, allEvents);
+
     const result: CalendarEvent[] = [];
 
     for (const ev of allEvents) {
@@ -483,6 +485,35 @@ export function toTimeTreeAllDayRange(start: Date, end: Date): { startAt: number
   const startAt = jstMidnight(start.getTime()) + JST_OFFSET_MS;
   const endAt = jstMidnight(end.getTime()) - ONE_DAY_MS + JST_OFFSET_MS;
   return { startAt, endAt: Math.max(endAt, startAt) };
+}
+
+/** 終日予定の前提 (start_at / end_at は UTC 0:00、end_at は最終日) から外れる理由 */
+function allDayFormatProblem({ start_at, end_at }: TimeTreeRawEvent): string | undefined {
+  if (!Number.isFinite(start_at) || !Number.isFinite(end_at)) return 'not-a-number';
+  if (start_at % ONE_DAY_MS !== 0) return 'start-not-midnight';
+  if (end_at % ONE_DAY_MS !== 0) return 'end-not-midnight';
+  if (end_at < start_at) return 'end-before-start';
+  return undefined;
+}
+
+/**
+ * 非公式 API の形式が変わると日付がずれても件数は合うので、ログで気づけるようにする。
+ * 件名などの内容は出さない。
+ */
+function warnUnexpectedAllDayFormat(calendarId: string, events: TimeTreeRawEvent[]): void {
+  const ids: string[] = [];
+  const reasons = new Map<string, number>();
+  for (const ev of events) {
+    const reason = ev.all_day ? allDayFormatProblem(ev) : undefined;
+    if (!reason) continue;
+    ids.push(ev.id);
+    reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  }
+  if (ids.length === 0) return;
+  const summary = [...reasons].map(([reason, n]) => `${reason}=${n}`).join(' ');
+  console.warn(
+    `[TT-ALLDAY-FORMAT] calendar=${calendarId} count=${ids.length} ${summary} ids=${ids.slice(0, 5).join(',')}`,
+  );
 }
 
 function toEventRange(raw: TimeTreeRawEvent): { start: Date; end: Date } {

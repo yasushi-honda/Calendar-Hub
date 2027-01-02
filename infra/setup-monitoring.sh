@@ -105,6 +105,11 @@ create_or_update_metric \
   "${BASE_FILTER} AND textPayload:\"[MAIL-FAIL]\""
 
 create_or_update_metric \
+  "calendar_hub_tt_allday_format" \
+  "Count of [TT-ALLDAY-FORMAT] occurrences (unexpected TimeTree all-day event format)" \
+  "${BASE_FILTER} AND textPayload:\"[TT-ALLDAY-FORMAT]\""
+
+create_or_update_metric \
   "calendar_hub_tt_session_expired" \
   "Count of [TT-SESSION-EXPIRED] occurrences (TimeTree cookie expired, #79). accountId label enables per-account alert grouping (ADR-009 Future Work)." \
   "${BASE_FILTER} AND textPayload:\"[TT-SESSION-EXPIRED]\"" \
@@ -275,6 +280,7 @@ apply_policy "${SCRIPT_DIR}/alert-policies/api-5xx-rate.yaml"
 apply_policy "${SCRIPT_DIR}/alert-policies/api-4xx-spike.yaml"
 apply_policy "${SCRIPT_DIR}/alert-policies/api-latency-p99.yaml"
 apply_policy "${SCRIPT_DIR}/alert-policies/tt-session-expired.yaml"
+apply_policy "${SCRIPT_DIR}/alert-policies/tt-allday-format.yaml"
 
 echo ""
 echo "=== Monitoring setup complete ==="

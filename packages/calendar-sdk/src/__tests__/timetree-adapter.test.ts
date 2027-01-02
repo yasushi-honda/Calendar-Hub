@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   TimeTreeAdapter,
   TimeTreeSessionExpiredError,
-  normalizeAllDayEnd,
+  toAllDayRange,
+  toTimeTreeAllDayRange,
   type TimeTreeSession,
 } from '../adapters/timetree.js';
 
@@ -391,306 +392,271 @@ describe('TimeTreeAdapter session expiry observability', () => {
 });
 
 /**
- * TimeTree all-day end_at の包含/排他解釈正規化 (ADR-008 スコープ外項目の解消)
- *
- * TimeTree raw event の実観測モデル:
- * - 単日終日:        end_at = start_at + 24h (= 翌日0時 JST、exclusive)
- * - 2日間終日:       end_at = start_at + 24h (= 最終日0時 JST、**単日と raw 値が同一**)
- * - N日間終日 (N>=3): end_at = start_at + (N-1)*24h (= 最終日0時 JST、inclusive)
- *
- * 既知の制限: 2日間終日は raw だけでは単日終日と区別不能のため、本関数では未修正のまま。
- * N>=3 のケース (ユーザー報告: 1〜3日終日) のみ正規化される。
+ * TimeTree の終日予定は start_at / end_at とも UTC 0:00 で、end_at は「最終日」(inclusive)。
+ * 内部表現は Google と同じく、開始日の JST 0:00 から最終日の翌日 0:00 (exclusive)。
+ * 根拠は ADR-011 の 2027-01-02 追記 (実データで単日は end_at == start_at)。
  */
-describe('normalizeAllDayEnd: TimeTree all-day end_at 包含/排他解釈', () => {
-  const oneDayMs = 24 * 60 * 60 * 1000;
-  // JST 2026-05-01 00:00 = UTC 2026-04-30 15:00
-  const may1JstUtc = new Date('2026-04-30T15:00:00Z').getTime();
-  const may2JstUtc = may1JstUtc + oneDayMs;
-  const may3JstUtc = may1JstUtc + 2 * oneDayMs;
-  const may4JstUtc = may1JstUtc + 3 * oneDayMs;
-  const may5JstUtc = may1JstUtc + 4 * oneDayMs;
+const utc = (date: string) => Date.parse(`${date}T00:00:00Z`);
+const jst = (date: string) => new Date(`${date}T00:00:00+09:00`);
 
-  it('単日終日 (raw diff=24h): end は変更されない (既に exclusive 翌日0時)', () => {
-    // 5/1 単日終日: raw start = 5/1 0:00 JST, raw end = 5/2 0:00 JST
-    expect(normalizeAllDayEnd(may1JstUtc, may2JstUtc)).toBe(may2JstUtc);
+describe('toAllDayRange: TimeTree → 内部表現', () => {
+  it.each([
+    ['単日', '2027-01-31', '2027-01-31', '2027-02-01'],
+    ['2日間 (月またぎ)', '2027-01-31', '2027-02-01', '2027-02-02'],
+    ['3日間', '2027-05-01', '2027-05-03', '2027-05-04'],
+    ['年またぎ', '2026-12-31', '2027-01-01', '2027-01-02'],
+  ])('%s', (_label, first, last, exclusiveEnd) => {
+    expect(toAllDayRange(utc(first), utc(last))).toEqual({
+      start: jst(first),
+      end: jst(exclusiveEnd),
+    });
   });
 
-  it('2日間終日 (raw diff=24h): 単日と raw 値が同一のため変更されない (既知の制限)', () => {
-    // 5/1-5/2 終日: raw end = 5/2 0:00 (inclusive 最終日0時) = 単日 5/1 と同じ raw
-    // 結果: Google には 5/2 exclusive → 表示 5/1 のみ (本来は 5/1-5/2 が望ましいが、
-    // raw 値だけでは判別不能のため本関数のスコープ外。実機観測で別 Issue として対応)
-    expect(normalizeAllDayEnd(may1JstUtc, may2JstUtc)).toBe(may2JstUtc);
+  it('異常入力: end < start は開始日の1日にする', () => {
+    expect(toAllDayRange(utc('2027-05-02'), utc('2027-05-01'))).toEqual({
+      start: jst('2027-05-02'),
+      end: jst('2027-05-03'),
+    });
   });
 
-  it('3日間終日 (raw diff=48h): end は +24h 正規化される (ユーザー報告ケース 1日-3日)', () => {
-    // 5/1-5/3 終日: raw end = 5/3 0:00 (inclusive) → 内部 5/4 0:00 (exclusive)
-    expect(normalizeAllDayEnd(may1JstUtc, may3JstUtc)).toBe(may4JstUtc);
-  });
-
-  it('4日間終日 (raw diff=72h): end は +24h 正規化される', () => {
-    // 5/1-5/4 終日: raw end = 5/4 0:00 (inclusive) → 内部 5/5 0:00 (exclusive)
-    expect(normalizeAllDayEnd(may1JstUtc, may4JstUtc)).toBe(may5JstUtc);
-  });
-
-  it('時間指定 (diff=1h): end は変更されない', () => {
-    const oneHourMs = 60 * 60 * 1000;
-    expect(normalizeAllDayEnd(may1JstUtc, may1JstUtc + oneHourMs)).toBe(may1JstUtc + oneHourMs);
-  });
-
-  it('境界: start == end (異常入力) は変更されない', () => {
-    expect(normalizeAllDayEnd(may1JstUtc, may1JstUtc)).toBe(may1JstUtc);
-  });
-
-  it('境界: diff が 24h 刻みでない (例: 36h) は変更されない', () => {
-    const halfDayMs = 12 * 60 * 60 * 1000;
-    const irregular = may1JstUtc + oneDayMs + halfDayMs;
-    expect(normalizeAllDayEnd(may1JstUtc, irregular)).toBe(irregular);
-  });
-
-  it('異常入力: NaN は元値を返す (silent normalization 防止)', () => {
-    expect(normalizeAllDayEnd(NaN, may1JstUtc)).toBe(may1JstUtc);
-    expect(normalizeAllDayEnd(may1JstUtc, NaN)).toBeNaN();
-  });
-
-  it('異常入力: Infinity は元値を返す', () => {
-    expect(normalizeAllDayEnd(may1JstUtc, Infinity)).toBe(Infinity);
-    expect(normalizeAllDayEnd(-Infinity, may1JstUtc)).toBe(may1JstUtc);
-  });
-
-  it('異常入力: 負値 (end < start) は触らない', () => {
-    // diff が負 → diff < 2*oneDay は true → 早期 return (元値返却)
-    expect(normalizeAllDayEnd(may2JstUtc, may1JstUtc)).toBe(may1JstUtc);
+  it('異常入力: 有限でない値は変換せず、そのまま Invalid Date にする', () => {
+    expect(toAllDayRange(NaN, utc('2027-05-01')).start.getTime()).toBeNaN();
+    expect(toAllDayRange(utc('2027-05-01'), Infinity).end.getTime()).toBeNaN();
   });
 });
 
-describe('TimeTreeAdapter.listEvents - 複数日終日の end 正規化', () => {
-  const validSession: TimeTreeSession = {
-    sessionId: 'sid',
-    csrfToken: 'csrf',
-    expiresAt: Date.now() + 60 * 60 * 1000,
-  };
-  const oneDayMs = 24 * 60 * 60 * 1000;
+describe('toTimeTreeAllDayRange: 内部表現 → TimeTree', () => {
+  it.each([
+    ['単日', '2027-01-31', '2027-01-31'],
+    ['2日間', '2027-01-31', '2027-02-01'],
+  ])('%s: 読み取りと往復しても日付が変わらない', (_label, first, last) => {
+    const range = toAllDayRange(utc(first), utc(last));
+    expect(toTimeTreeAllDayRange(range.start, range.end)).toEqual({
+      startAt: utc(first),
+      endAt: utc(last),
+    });
+  });
 
-  it('3日間終日イベント: 内部 CalendarEvent の end は +24h 正規化される (ユーザー報告ケース)', async () => {
-    // JST 5/1-5/3 終日: TimeTree raw は end_at = 5/3 0:00 JST (inclusive)
-    const may1JstMs = new Date('2026-04-30T15:00:00Z').getTime(); // 5/1 0:00 JST
-    const may3JstMs = may1JstMs + 2 * oneDayMs; // 5/3 0:00 JST (TimeTree end_at)
-    const may4JstMs = may1JstMs + 3 * oneDayMs; // 5/4 0:00 JST (期待される内部 end)
+  it('end が start と同じでも、開始日より前にしない', () => {
+    expect(toTimeTreeAllDayRange(jst('2027-05-01'), jst('2027-05-01'))).toEqual({
+      startAt: utc('2027-05-01'),
+      endAt: utc('2027-05-01'),
+    });
+  });
+});
 
-    const rawEvent = {
-      id: 'tt-multiday-1',
-      title: '3日連続イベント',
-      start_at: may1JstMs,
-      end_at: may3JstMs,
-      all_day: true,
-      start_timezone: 'Asia/Tokyo',
-      end_timezone: 'Asia/Tokyo',
-      note: '',
-      location: '',
-      location_lat: '',
-      location_lon: '',
-      category: '',
-      calendar_id: 'cal-1',
-      updated_at: 0,
-      created_at: 0,
-      recurrences: [],
-    };
+const session: TimeTreeSession = {
+  sessionId: 'sid',
+  csrfToken: 'csrf',
+  expiresAt: Date.now() + 60 * 60 * 1000,
+};
 
-    const fetchSpy = vi.fn().mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ events: [rawEvent] }),
-    } as Response);
-    vi.stubGlobal('fetch', fetchSpy);
+const rawEvent = (override: Record<string, unknown>) => ({
+  id: 'tt-1',
+  title: '予定',
+  all_day: true,
+  start_timezone: 'UTC',
+  end_timezone: 'UTC',
+  note: '',
+  location: '',
+  location_lat: '',
+  location_lon: '',
+  category: '',
+  calendar_id: 'cal-1',
+  updated_at: 0,
+  created_at: 0,
+  recurrences: [],
+  ...override,
+});
 
-    const adapter = new TimeTreeAdapter(validSession, { accountId: TEST_ACCOUNT_ID });
-    const tMin = new Date('2026-04-01T00:00:00Z');
-    const tMax = new Date('2026-06-01T00:00:00Z');
-    const events = await adapter.listEvents('cal-1', tMin, tMax);
+const stubFetch = (body: unknown) => {
+  const spy = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body });
+  vi.stubGlobal('fetch', spy);
+  return spy;
+};
 
-    expect(events).toHaveLength(1);
-    expect(events[0].isAllDay).toBe(true);
-    expect(events[0].start.getTime()).toBe(may1JstMs);
-    // 修正前は end = may3JstMs (= 5/3 0:00) で Google には 5/3 exclusive → 表示 1-2 日 (バグ)
-    // 修正後は end = may4JstMs (= 5/4 0:00) で Google には 5/4 exclusive → 表示 1-3 日 (正しい)
-    expect(events[0].end.getTime()).toBe(may4JstMs);
+const list = (event: Record<string, unknown>, timeMin: string, timeMax: string) => {
+  stubFetch({ events: [event] });
+  return new TimeTreeAdapter(session, { accountId: TEST_ACCOUNT_ID }).listEvents(
+    'cal-1',
+    new Date(timeMin),
+    new Date(timeMax),
+  );
+};
 
+describe('TimeTreeAdapter - 終日予定の日付', () => {
+  afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('単日終日イベント: 内部 end は raw end_at と同一 (既に exclusive)', async () => {
-    const may1JstMs = new Date('2026-04-30T15:00:00Z').getTime();
-    const may2JstMs = may1JstMs + oneDayMs;
-
-    const rawEvent = {
-      id: 'tt-singleday-1',
-      title: '単日イベント',
-      start_at: may1JstMs,
-      end_at: may2JstMs,
-      all_day: true,
-      start_timezone: 'Asia/Tokyo',
-      end_timezone: 'Asia/Tokyo',
-      note: '',
-      location: '',
-      location_lat: '',
-      location_lon: '',
-      category: '',
-      calendar_id: 'cal-1',
-      updated_at: 0,
-      created_at: 0,
-      recurrences: [],
-    };
-
-    const fetchSpy = vi.fn().mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ events: [rawEvent] }),
-    } as Response);
-    vi.stubGlobal('fetch', fetchSpy);
-
-    const adapter = new TimeTreeAdapter(validSession, { accountId: TEST_ACCOUNT_ID });
-    const tMin = new Date('2026-04-01T00:00:00Z');
-    const tMax = new Date('2026-06-01T00:00:00Z');
-    const events = await adapter.listEvents('cal-1', tMin, tMax);
-
+  it('2日間の終日予定は2日間になる (単日扱いにしない)', async () => {
+    const events = await list(
+      rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-02-01') }),
+      '2026-12-01T00:00:00Z',
+      '2027-03-01T00:00:00Z',
+    );
     expect(events).toHaveLength(1);
-    expect(events[0].end.getTime()).toBe(may2JstMs);
-
-    vi.unstubAllGlobals();
+    expect(events[0].start).toEqual(jst('2027-01-31'));
+    expect(events[0].end).toEqual(jst('2027-02-02'));
   });
 
-  it('時間指定イベント: 内部 end は raw end_at と同一', async () => {
-    const start = new Date('2026-05-01T01:00:00Z').getTime();
-    const end = new Date('2026-05-01T02:00:00Z').getTime();
-
-    const rawEvent = {
-      id: 'tt-timed-1',
-      title: '時間指定イベント',
-      start_at: start,
-      end_at: end,
-      all_day: false,
-      start_timezone: 'Asia/Tokyo',
-      end_timezone: 'Asia/Tokyo',
-      note: '',
-      location: '',
-      location_lat: '',
-      location_lon: '',
-      category: '',
-      calendar_id: 'cal-1',
-      updated_at: 0,
-      created_at: 0,
-      recurrences: [],
-    };
-
-    const fetchSpy = vi.fn().mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ events: [rawEvent] }),
-    } as Response);
-    vi.stubGlobal('fetch', fetchSpy);
-
-    const adapter = new TimeTreeAdapter(validSession, { accountId: TEST_ACCOUNT_ID });
-    const tMin = new Date('2026-04-01T00:00:00Z');
-    const tMax = new Date('2026-06-01T00:00:00Z');
-    const events = await adapter.listEvents('cal-1', tMin, tMax);
-
-    expect(events).toHaveLength(1);
-    expect(events[0].end.getTime()).toBe(end);
-
-    vi.unstubAllGlobals();
+  it('単日の終日予定は長さ0にしない', async () => {
+    const events = await list(
+      rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-01-31') }),
+      '2026-12-01T00:00:00Z',
+      '2027-03-01T00:00:00Z',
+    );
+    expect(events[0].end.getTime() - events[0].start.getTime()).toBe(24 * 60 * 60 * 1000);
   });
 
-  it('複数日終日: 終端日付近の取得でも範囲フィルタで欠落しない (Codex 指摘: 範囲フィルタ漏れ修正)', async () => {
-    // 5/1-5/3 終日: raw end_at = 5/3 0:00 (inclusive)
-    // timeMin = 5/3 0:00 で取得しても、正規化後 end = 5/4 0:00 で範囲内と判定されること
-    const may1JstMs = new Date('2026-04-30T15:00:00Z').getTime();
-    const may3JstMs = may1JstMs + 2 * oneDayMs; // = raw end_at かつ timeMin
-    const may4JstMs = may1JstMs + 3 * oneDayMs;
-
-    const rawEvent = {
-      id: 'tt-multiday-boundary',
-      title: '終端境界',
-      start_at: may1JstMs,
-      end_at: may3JstMs,
-      all_day: true,
-      start_timezone: 'Asia/Tokyo',
-      end_timezone: 'Asia/Tokyo',
-      note: '',
-      location: '',
-      location_lat: '',
-      location_lon: '',
-      category: '',
-      calendar_id: 'cal-1',
-      updated_at: 0,
-      created_at: 0,
-      recurrences: [],
-    };
-
-    const fetchSpy = vi.fn().mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ events: [rawEvent] }),
-    } as Response);
-    vi.stubGlobal('fetch', fetchSpy);
-
-    const adapter = new TimeTreeAdapter(validSession, { accountId: TEST_ACCOUNT_ID });
-    // 修正前は raw end (= may3JstMs) > timeMin (= may3JstMs) が false で欠落していたケース
-    const tMin = new Date(may3JstMs);
-    const tMax = new Date('2026-06-01T00:00:00Z');
-    const events = await adapter.listEvents('cal-1', tMin, tMax);
-
-    expect(events).toHaveLength(1);
-    expect(events[0].end.getTime()).toBe(may4JstMs);
-
-    vi.unstubAllGlobals();
+  it.each([
+    ['最終日が取得範囲の先頭', '2027-02-01T00:00:00Z', '2027-03-01T00:00:00Z', 1],
+    ['取得範囲より前に終わる', '2027-02-02T00:00:00Z', '2027-03-01T00:00:00Z', 0],
+    ['取得範囲より後に始まる', '2026-12-01T00:00:00Z', '2027-01-30T00:00:00Z', 0],
+  ])('範囲の判定: %s', async (_label, timeMin, timeMax, count) => {
+    const events = await list(
+      rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-02-01') }),
+      timeMin,
+      timeMax,
+    );
+    expect(events).toHaveLength(count);
   });
 
-  it('RRULE 経路: 複数日終日の繰り返しマスターも各インスタンスで end が正規化される', async () => {
-    // 5/1-5/3 終日を毎週繰り返し: 各インスタンスの end が +24h されること
-    const may1JstMs = new Date('2026-04-30T15:00:00Z').getTime();
-    const may3JstMs = may1JstMs + 2 * oneDayMs;
+  it('繰り返し: 各回の日数と、ID の日付が保たれる', async () => {
+    const events = await list(
+      rawEvent({
+        start_at: utc('2027-01-31'),
+        end_at: utc('2027-02-01'),
+        recurrences: ['RRULE:FREQ=WEEKLY;COUNT=2'],
+      }),
+      '2026-12-01T00:00:00Z',
+      '2027-03-01T00:00:00Z',
+    );
+    expect(events.map((e) => [e.originalId, e.start, e.end])).toEqual([
+      ['tt-1_R20270131', jst('2027-01-31'), jst('2027-02-02')],
+      ['tt-1_R20270207', jst('2027-02-07'), jst('2027-02-09')],
+    ]);
+  });
 
-    const rawEvent = {
-      id: 'tt-multiday-rrule',
-      title: '週次複数日終日',
-      start_at: may1JstMs,
-      end_at: may3JstMs,
-      all_day: true,
-      start_timezone: 'Asia/Tokyo',
-      end_timezone: 'Asia/Tokyo',
-      note: '',
-      location: '',
-      location_lat: '',
-      location_lon: '',
-      category: '',
-      calendar_id: 'cal-1',
-      updated_at: 0,
-      created_at: 0,
-      recurrences: ['RRULE:FREQ=WEEKLY;COUNT=2'],
+  it('時間指定の予定は変換しない', async () => {
+    const start = Date.parse('2027-05-01T01:00:00Z');
+    const end = Date.parse('2027-05-01T02:00:00Z');
+    const events = await list(
+      rawEvent({ all_day: false, start_at: start, end_at: end }),
+      '2027-04-01T00:00:00Z',
+      '2027-06-01T00:00:00Z',
+    );
+    expect([events[0].start.getTime(), events[0].end.getTime()]).toEqual([start, end]);
+  });
+
+  it.each(['create', 'update'])('%s: TimeTree には最終日を送る', async (kind) => {
+    const spy = stubFetch({
+      event: rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-02-01') }),
+    });
+    const adapter = new TimeTreeAdapter(session, { accountId: TEST_ACCOUNT_ID });
+    const input = {
+      title: '予定',
+      isAllDay: true,
+      start: jst('2027-01-31'),
+      end: jst('2027-02-02'),
     };
+    if (kind === 'create') await adapter.createEvent('cal-1', input);
+    else await adapter.updateEvent('cal-1', 'tt-1', input);
 
-    const fetchSpy = vi.fn().mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ events: [rawEvent] }),
-    } as Response);
-    vi.stubGlobal('fetch', fetchSpy);
+    const sent = JSON.parse(spy.mock.calls[0][1].body as string).event;
+    expect(sent).toMatchObject({ start_at: utc('2027-01-31'), end_at: utc('2027-02-01') });
+  });
 
-    const adapter = new TimeTreeAdapter(validSession, { accountId: TEST_ACCOUNT_ID });
-    const tMin = new Date('2026-04-01T00:00:00Z');
-    const tMax = new Date('2026-06-01T00:00:00Z');
-    const events = await adapter.listEvents('cal-1', tMin, tMax);
-
-    expect(events).toHaveLength(2);
-    // 各インスタンスの duration が 72h (= 3日分の exclusive 範囲) であること
-    for (const ev of events) {
-      const durationMs = ev.end.getTime() - ev.start.getTime();
-      expect(durationMs).toBe(3 * oneDayMs);
-      expect(ev.isAllDay).toBe(true);
+  it('isAllDay を保つ (単発と繰り返し)', async () => {
+    for (const recurrences of [[], ['RRULE:FREQ=WEEKLY;COUNT=2']]) {
+      const events = await list(
+        rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-02-01'), recurrences }),
+        '2026-12-01T00:00:00Z',
+        '2027-03-01T00:00:00Z',
+      );
+      expect(events.every((e) => e.isAllDay)).toBe(true);
     }
-    // originalId は start ベースの suffix で生成されるため、_R で始まる
-    expect(events[0].originalId).toMatch(/^tt-multiday-rrule_R\d{8}$/);
+  });
 
-    vi.unstubAllGlobals();
+  it.each([
+    ['単発', []],
+    ['繰り返し', ['RRULE:FREQ=WEEKLY;COUNT=2']],
+  ])('朝 9 時より前の範囲でも、開始日の予定を返す: %s', async (_label, recurrences) => {
+    const events = await list(
+      rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-01-31'), recurrences }),
+      '2027-01-31T08:00:00+09:00',
+      '2027-01-31T08:30:00+09:00',
+    );
+    expect(events.map((e) => e.start)).toEqual([jst('2027-01-31')]);
+  });
+
+  it('繰り返し: 取得範囲の直前に終わった回は含めない', async () => {
+    const events = await list(
+      rawEvent({
+        start_at: utc('2027-01-31'),
+        end_at: utc('2027-02-01'),
+        recurrences: ['RRULE:FREQ=WEEKLY;COUNT=2'],
+      }),
+      '2027-02-02T00:00:00+09:00',
+      '2027-03-01T00:00:00+09:00',
+    );
+    expect(events.map((e) => e.start)).toEqual([jst('2027-02-07')]);
+  });
+
+  it('日付だけで指定した終了日 (UTC 0:00) でも、1日長くしない', () => {
+    expect(toTimeTreeAllDayRange(new Date('2027-01-31'), new Date('2027-02-01'))).toEqual({
+      startAt: utc('2027-01-31'),
+      endAt: utc('2027-01-31'),
+    });
+  });
+
+  const update = async (input: Record<string, unknown>, existingAllDay = true) => {
+    const existing = rawEvent({
+      all_day: existingAllDay,
+      start_at: utc('2027-01-31'),
+      end_at: utc('2027-02-01'),
+    });
+    const spy = vi.fn().mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).includes('/events/sync') ? { events: [existing] } : { event: existing },
+    }));
+    vi.stubGlobal('fetch', spy);
+    await new TimeTreeAdapter(session, { accountId: TEST_ACCOUNT_ID }).updateEvent(
+      'cal-1',
+      'tt-1',
+      input,
+    );
+    const put = spy.mock.calls.find((call) => call[1]?.method === 'PUT')!;
+    return JSON.parse(put[1].body as string).event;
+  };
+
+  it.each([
+    ['isAllDay あり', { isAllDay: true }],
+    ['isAllDay なし (既存の予定が終日)', {}],
+  ])('部分更新 (%s): 終了を最終日に変換し、開始は保つ', async (_label, flag) => {
+    const sent = await update({ ...flag, end: jst('2027-02-03') });
+    expect(sent).toMatchObject({ start_at: utc('2027-01-31'), end_at: utc('2027-02-02') });
+  });
+
+  it('部分更新: 開始だけを変えても、最終日は保つ', async () => {
+    const sent = await update({ start: jst('2027-01-30') });
+    expect(sent).toMatchObject({ start_at: utc('2027-01-30'), end_at: utc('2027-02-01') });
+  });
+
+  it('時間指定から終日へ切り替えるとき、指定のない側も変換する', async () => {
+    const sent = await update({ isAllDay: true, end: jst('2027-02-03') }, false);
+    expect(sent).toMatchObject({
+      all_day: true,
+      start_at: utc('2027-01-31'),
+      end_at: utc('2027-02-02'),
+    });
+  });
+
+  it('部分更新: 既存が時間指定なら変換しない', async () => {
+    const end = new Date('2027-02-01T05:00:00Z');
+    const sent = await update({ end }, false);
+    expect(sent.end_at).toBe(end.getTime());
   });
 });

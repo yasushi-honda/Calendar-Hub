@@ -5,6 +5,8 @@
 - Issue: TimeTree → Google 同期で複数日終日予定が「最終日が1日不足」して反映される事象（ユーザー報告）
 - Related: ADR-008（スコープ外項目「TimeTree all-day `end_at` の排他/包含解釈確認」の解消）
 
+> **2027-01-02 訂正**: 下の「根本原因」の単日の行と「2日間終日は判別不能」は誤り。末尾の「2027-01-02 追記」が現行の仕様で、Decision と既知の制限・ワークアラウンドを置き換える。
+
 ## Context
 
 ユーザー報告: 「TimeTree で 1日〜3日の終日設定が、Google カレンダーには 1日〜2日として反映される（最終日が抜ける）」
@@ -132,3 +134,25 @@ export function normalizeAllDayEnd(startMs: number, endMs: number): number {
 - RFC 5545 §3.6.1: `DTEND` for all-day events SHOULD be exclusive
 - Google Calendar API リファレンス: `end.date` の exclusive 仕様
 - PR #117 レビュー: Codex / pr-test-analyzer / silent-failure-hunter / code-reviewer による多角的指摘を踏まえて Decision を改訂
+
+## 2027-01-02 追記: 終日の end_at は常に最終日
+
+2日間の終日予定が Google で 1 日になる事象を利用者が確認し、本番の TimeTree の生データ (繰り返しでない終日予定 322 件) を読み取って確かめた。
+
+- `start_at` / `end_at` はすべて UTC 0:00、timezone は `UTC`
+- 日数の差 (`end_at - start_at`) は 0 日が 240 件、1 日が 34 件、2 日以上が 48 件
+- 利用者が 1/31〜2/1 と設定した予定は差が 1 日
+
+つまり単日は `end_at == start_at` で、2日間と区別できる。当初の「単日は翌日 0:00」という観測と、当時のテストの前提 (JST 0:00) は実データと合わない。
+
+### 現行の仕様
+
+- 読み取り (`toAllDayRange`): 開始日の JST 0:00 から、最終日の翌日 0:00 (exclusive)。Google アダプタと同じ内部表現にする
+- 書き込み (`toTimeTreeAllDayRange`): 逆変換して、UTC 0:00 の開始日と最終日を送る。実 API への書き込みは未検証 (画面からの利用はない)
+- 繰り返し: 展開は生の開始時刻で行い、予定 ID の日付は変わらない
+- 誤っていた代替手順: 「Google 側で末日を手動延長する」は、次の同期で戻されるため使えなかった
+
+### 影響
+
+- 反映後の最初の同期で、同期期間の終日予定の終了日が更新される (2027-01-02 の空実行: 作成 0・更新 8・削除 0)
+- TimeTree の単日の終日予定は、これまで長さ 0 だった。反映後は空き時間の計算で 1 日分の予定ありになる

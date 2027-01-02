@@ -254,28 +254,7 @@ export class TimeTreeAdapter implements CalendarAdapter {
   }
 
   async listEvents(calendarId: string, timeMin: Date, timeMax: Date): Promise<CalendarEvent[]> {
-    const allEvents: TimeTreeRawEvent[] = [];
-    let url = `${BASE_URL}/api/v1/calendar/${calendarId}/events/sync`;
-    let hasMore = true;
-
-    while (hasMore) {
-      const res = await this.fetchWithRetry(url);
-      if (!res.ok) throw new Error(`TimeTree listEvents failed: ${res.status}`);
-
-      const data = (await res.json()) as {
-        events: TimeTreeRawEvent[];
-        chunk?: boolean;
-        since?: string;
-      };
-
-      allEvents.push(...data.events);
-
-      if (data.chunk && data.since) {
-        url = `${BASE_URL}/api/v1/calendar/${calendarId}/events/sync?since=${data.since}`;
-      } else {
-        hasMore = false;
-      }
-    }
+    const allEvents = await this.fetchRawEvents(calendarId);
 
     const result: CalendarEvent[] = [];
 
@@ -291,7 +270,8 @@ export class TimeTreeAdapter implements CalendarAdapter {
         const masterEnd = new Date(masterEndMs);
         let instances: { start: Date; end: Date }[];
         try {
-          instances = expandRecurringEvent(recurrences, masterStart, masterEnd, timeMin, timeMax);
+          const expandMax = ev.all_day ? new Date(timeMax.getTime() + ONE_DAY_MS) : timeMax;
+          instances = expandRecurringEvent(recurrences, masterStart, masterEnd, timeMin, expandMax);
         } catch (err) {
           // 無効なRRULEや日付のイベントはスキップ。同じ失敗の再発検知のため最小情報を残す
           console.error(
@@ -335,6 +315,39 @@ export class TimeTreeAdapter implements CalendarAdapter {
     return result;
   }
 
+  private async fetchRawEvents(calendarId: string): Promise<TimeTreeRawEvent[]> {
+    const allEvents: TimeTreeRawEvent[] = [];
+    let url = `${BASE_URL}/api/v1/calendar/${calendarId}/events/sync`;
+    let hasMore = true;
+
+    while (hasMore) {
+      const res = await this.fetchWithRetry(url);
+      if (!res.ok) throw new Error(`TimeTree listEvents failed: ${res.status}`);
+
+      const data = (await res.json()) as {
+        events: TimeTreeRawEvent[];
+        chunk?: boolean;
+        since?: string;
+      };
+
+      allEvents.push(...data.events);
+
+      if (data.chunk && data.since) {
+        url = `${BASE_URL}/api/v1/calendar/${calendarId}/events/sync?since=${data.since}`;
+      } else {
+        hasMore = false;
+      }
+    }
+
+    return allEvents;
+  }
+
+  private async findRawEvent(calendarId: string, eventId: string): Promise<TimeTreeRawEvent> {
+    const found = (await this.fetchRawEvents(calendarId)).find((ev) => ev.id === eventId);
+    if (!found) throw new Error(`TimeTree event not found: ${eventId}`);
+    return found;
+  }
+
   async createEvent(calendarId: string, event: CreateEventInput): Promise<CalendarEvent> {
     const allDay = event.isAllDay ? toTimeTreeAllDayRange(event.start, event.end) : undefined;
     const timeZone = allDay ? 'UTC' : (event.timeZone ?? 'Asia/Tokyo');
@@ -372,18 +385,19 @@ export class TimeTreeAdapter implements CalendarAdapter {
     const body: Record<string, unknown> = {};
     if (event.title !== undefined) body.title = event.title;
     if (event.description !== undefined) body.note = event.description;
-    if (event.start !== undefined) body.start_at = event.start.getTime();
-    if (event.end !== undefined) body.end_at = event.end.getTime();
     if (event.isAllDay !== undefined) body.all_day = event.isAllDay;
     if (event.location !== undefined) body.location = event.location;
-    if (event.isAllDay && event.start && event.end) {
-      const { startAt, endAt } = toTimeTreeAllDayRange(event.start, event.end);
-      Object.assign(body, {
-        start_at: startAt,
-        end_at: endAt,
-        start_timezone: 'UTC',
-        end_timezone: 'UTC',
-      });
+
+    if (event.start !== undefined || event.end !== undefined) {
+      // 終日かどうかで日付の送り方が変わるので、指定がなければ既存の予定に合わせる
+      const allDay = event.isAllDay ?? (await this.findRawEvent(calendarId, eventId)).all_day;
+      if (event.start !== undefined) {
+        body.start_at = allDay ? toTimeTreeAllDayStart(event.start) : event.start.getTime();
+      }
+      if (event.end !== undefined) {
+        body.end_at = allDay ? toTimeTreeAllDayEnd(event.end) : event.end.getTime();
+      }
+      if (allDay) Object.assign(body, { start_timezone: 'UTC', end_timezone: 'UTC' });
     }
 
     const res = await this.fetchWithRetry(
@@ -450,11 +464,19 @@ export function toAllDayRange(startMs: number, endMs: number): { start: Date; en
   return { start: new Date(start), end: new Date(lastDay + ONE_DAY_MS) };
 }
 
+function toTimeTreeAllDayStart(start: Date): number {
+  return jstMidnight(start.getTime()) + JST_OFFSET_MS;
+}
+
+/** exclusive な終了日の暦日から 1 日引く (日付だけの指定は UTC 0:00 = JST 9:00 で届く) */
+function toTimeTreeAllDayEnd(end: Date): number {
+  return jstMidnight(end.getTime()) - ONE_DAY_MS + JST_OFFSET_MS;
+}
+
 /** toAllDayRange の逆変換 */
 export function toTimeTreeAllDayRange(start: Date, end: Date): { startAt: number; endAt: number } {
-  const startAt = jstMidnight(start.getTime()) + JST_OFFSET_MS;
-  const endAt = jstMidnight(end.getTime() - 1) + JST_OFFSET_MS;
-  return { startAt, endAt: Math.max(endAt, startAt) };
+  const startAt = toTimeTreeAllDayStart(start);
+  return { startAt, endAt: Math.max(toTimeTreeAllDayEnd(end), startAt) };
 }
 
 function toEventRange(raw: TimeTreeRawEvent): { start: Date; end: Date } {

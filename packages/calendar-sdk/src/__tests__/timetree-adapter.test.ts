@@ -566,4 +566,90 @@ describe('TimeTreeAdapter - 終日予定の日付', () => {
     const sent = JSON.parse(spy.mock.calls[0][1].body as string).event;
     expect(sent).toMatchObject({ start_at: utc('2027-01-31'), end_at: utc('2027-02-01') });
   });
+
+  it('isAllDay を保つ (単発と繰り返し)', async () => {
+    for (const recurrences of [[], ['RRULE:FREQ=WEEKLY;COUNT=2']]) {
+      const events = await list(
+        rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-02-01'), recurrences }),
+        '2026-12-01T00:00:00Z',
+        '2027-03-01T00:00:00Z',
+      );
+      expect(events.every((e) => e.isAllDay)).toBe(true);
+    }
+  });
+
+  it.each([
+    ['単発', []],
+    ['繰り返し', ['RRULE:FREQ=WEEKLY;COUNT=2']],
+  ])('朝 9 時より前の範囲でも、開始日の予定を返す: %s', async (_label, recurrences) => {
+    const events = await list(
+      rawEvent({ start_at: utc('2027-01-31'), end_at: utc('2027-01-31'), recurrences }),
+      '2027-01-31T08:00:00+09:00',
+      '2027-01-31T08:30:00+09:00',
+    );
+    expect(events.map((e) => e.start)).toEqual([jst('2027-01-31')]);
+  });
+
+  it('繰り返し: 取得範囲の直前に終わった回は含めない', async () => {
+    const events = await list(
+      rawEvent({
+        start_at: utc('2027-01-31'),
+        end_at: utc('2027-02-01'),
+        recurrences: ['RRULE:FREQ=WEEKLY;COUNT=2'],
+      }),
+      '2027-02-02T00:00:00+09:00',
+      '2027-03-01T00:00:00+09:00',
+    );
+    expect(events.map((e) => e.start)).toEqual([jst('2027-02-07')]);
+  });
+
+  it('日付だけで指定した終了日 (UTC 0:00) でも、1日長くしない', () => {
+    expect(toTimeTreeAllDayRange(new Date('2027-01-31'), new Date('2027-02-01'))).toEqual({
+      startAt: utc('2027-01-31'),
+      endAt: utc('2027-01-31'),
+    });
+  });
+
+  const update = async (input: Record<string, unknown>, existingAllDay = true) => {
+    const existing = rawEvent({
+      all_day: existingAllDay,
+      start_at: utc('2027-01-31'),
+      end_at: utc('2027-02-01'),
+    });
+    const spy = vi.fn().mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).includes('/events/sync') ? { events: [existing] } : { event: existing },
+    }));
+    vi.stubGlobal('fetch', spy);
+    await new TimeTreeAdapter(session, { accountId: TEST_ACCOUNT_ID }).updateEvent(
+      'cal-1',
+      'tt-1',
+      input,
+    );
+    const put = spy.mock.calls.find((call) => call[1]?.method === 'PUT')!;
+    return JSON.parse(put[1].body as string).event;
+  };
+
+  it.each([
+    ['isAllDay あり', { isAllDay: true }],
+    ['isAllDay なし (既存の予定が終日)', {}],
+  ])('部分更新 (%s): 終了だけを最終日に変換する', async (_label, flag) => {
+    const sent = await update({ ...flag, end: jst('2027-02-03') });
+    expect(sent.end_at).toBe(utc('2027-02-02'));
+    expect(sent).not.toHaveProperty('start_at');
+  });
+
+  it('部分更新: 開始だけを変換する', async () => {
+    const sent = await update({ start: jst('2027-01-30') });
+    expect(sent.start_at).toBe(utc('2027-01-30'));
+    expect(sent).not.toHaveProperty('end_at');
+  });
+
+  it('部分更新: 既存が時間指定なら変換しない', async () => {
+    const end = new Date('2027-02-01T05:00:00Z');
+    const sent = await update({ end }, false);
+    expect(sent.end_at).toBe(end.getTime());
+  });
 });

@@ -6,7 +6,7 @@ documentation:
     Google 側の終日予定の日付や日数がずれる可能性がある。
 
     対応:
-    - Cloud Loggingで `textPayload:"[TT-ALLDAY-FORMAT]"` を検索し、理由ごとの件数と
+    - Cloud Loggingで `textPayload=~"^\[TT-ALLDAY-FORMAT\]"` を検索し、理由ごとの件数と
       ids（先頭 5 件）を確認
     - 該当する予定を TimeTree と Google で見比べ、日付のずれを確認
     - 必要に応じて `packages/calendar-sdk/src/adapters/timetree.ts` の終日予定の変換を修正

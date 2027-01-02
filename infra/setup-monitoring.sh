@@ -107,7 +107,7 @@ create_or_update_metric \
 create_or_update_metric \
   "calendar_hub_tt_allday_format" \
   "Count of [TT-ALLDAY-FORMAT] occurrences (unexpected TimeTree all-day event format)" \
-  "${BASE_FILTER} AND textPayload:\"[TT-ALLDAY-FORMAT]\""
+  "${BASE_FILTER} AND textPayload=~\"^\\[TT-ALLDAY-FORMAT\\]\""
 
 create_or_update_metric \
   "calendar_hub_tt_session_expired" \

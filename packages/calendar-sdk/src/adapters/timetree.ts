@@ -285,11 +285,10 @@ export class TimeTreeAdapter implements CalendarAdapter {
 
       if (hasRecurrence) {
         // 繰り返しイベント: RRULE展開してインスタンスを生成
-        // 終日複数日マスターは end_at が inclusive 最終日0時のため、展開前に正規化して
-        // 各インスタンスの duration が正しく (= N*24h) になるようにする
-        const normalizedEndMs = ev.all_day ? normalizeAllDayEnd(ev.start_at, ev.end_at) : ev.end_at;
+        // 終日は end_at が最終日なので、展開には翌日 0:00 までの長さを渡す
+        const masterEndMs = ev.all_day ? ev.end_at + ONE_DAY_MS : ev.end_at;
         const masterStart = new Date(ev.start_at);
-        const masterEnd = new Date(normalizedEndMs);
+        const masterEnd = new Date(masterEndMs);
         let instances: { start: Date; end: Date }[];
         try {
           instances = expandRecurringEvent(recurrences, masterStart, masterEnd, timeMin, timeMax);
@@ -305,6 +304,11 @@ export class TimeTreeAdapter implements CalendarAdapter {
 
         for (const instance of instances) {
           const suffix = instanceDateSuffix(instance.start, ev.all_day);
+          const range = ev.all_day
+            ? toAllDayRange(instance.start.getTime(), instance.end.getTime() - ONE_DAY_MS)
+            : instance;
+          // 終日は変換で時刻が前にずれるので、変換後の値で範囲を判定し直す (Google の一覧と揃える)
+          if (ev.all_day && !(range.start < timeMax && range.end > timeMin)) continue;
           result.push({
             id: `timetree_${ev.id}${suffix}`,
             source: 'timetree',
@@ -312,20 +316,16 @@ export class TimeTreeAdapter implements CalendarAdapter {
             calendarId,
             title: ev.title || '(無題)',
             description: ev.note || undefined,
-            start: instance.start,
-            end: instance.end,
+            start: range.start,
+            end: range.end,
             isAllDay: ev.all_day,
             status: 'confirmed',
             location: ev.location || undefined,
           });
         }
       } else {
-        // 通常イベント: 時間範囲フィルタ (all-day は正規化後の end で判定)
-        // raw end_at が inclusive 最終日0時の複数日終日を、終端日 timeMin で取得した際に
-        // 範囲外として欠落させないため、normalizeAllDayEnd を経由する
-        const start = new Date(ev.start_at);
-        const normalizedEndMs = ev.all_day ? normalizeAllDayEnd(ev.start_at, ev.end_at) : ev.end_at;
-        const end = new Date(normalizedEndMs);
+        // 通常イベント: 時間範囲フィルタ (終日は変換後の値で判定)
+        const { start, end } = toEventRange(ev);
         if (start < timeMax && end > timeMin) {
           result.push(this.toCalendarEvent(ev, calendarId));
         }
@@ -336,6 +336,8 @@ export class TimeTreeAdapter implements CalendarAdapter {
   }
 
   async createEvent(calendarId: string, event: CreateEventInput): Promise<CalendarEvent> {
+    const allDay = event.isAllDay ? toTimeTreeAllDayRange(event.start, event.end) : undefined;
+    const timeZone = allDay ? 'UTC' : (event.timeZone ?? 'Asia/Tokyo');
     const res = await this.fetchWithRetry(`${BASE_URL}/api/v1/calendar/${calendarId}/events`, {
       method: 'POST',
       body: JSON.stringify({
@@ -343,10 +345,10 @@ export class TimeTreeAdapter implements CalendarAdapter {
           title: event.title,
           note: event.description ?? '',
           all_day: event.isAllDay ?? false,
-          start_at: event.start.getTime(),
-          end_at: event.end.getTime(),
-          start_timezone: event.timeZone ?? 'Asia/Tokyo',
-          end_timezone: event.timeZone ?? 'Asia/Tokyo',
+          start_at: allDay?.startAt ?? event.start.getTime(),
+          end_at: allDay?.endAt ?? event.end.getTime(),
+          start_timezone: timeZone,
+          end_timezone: timeZone,
           location: event.location ?? '',
           category: 1,
         },
@@ -374,6 +376,15 @@ export class TimeTreeAdapter implements CalendarAdapter {
     if (event.end !== undefined) body.end_at = event.end.getTime();
     if (event.isAllDay !== undefined) body.all_day = event.isAllDay;
     if (event.location !== undefined) body.location = event.location;
+    if (event.isAllDay && event.start && event.end) {
+      const { startAt, endAt } = toTimeTreeAllDayRange(event.start, event.end);
+      Object.assign(body, {
+        start_at: startAt,
+        end_at: endAt,
+        start_timezone: 'UTC',
+        end_timezone: 'UTC',
+      });
+    }
 
     const res = await this.fetchWithRetry(
       `${BASE_URL}/api/v1/calendar/${calendarId}/events/${eventId}`,
@@ -401,7 +412,6 @@ export class TimeTreeAdapter implements CalendarAdapter {
   }
 
   private toCalendarEvent(raw: TimeTreeRawEvent, calendarId: string): CalendarEvent {
-    const endMs = raw.all_day ? normalizeAllDayEnd(raw.start_at, raw.end_at) : raw.end_at;
     return {
       id: `timetree_${raw.id}`,
       source: 'timetree',
@@ -409,8 +419,7 @@ export class TimeTreeAdapter implements CalendarAdapter {
       calendarId,
       title: raw.title || '(無題)',
       description: raw.note || undefined,
-      start: new Date(raw.start_at),
-      end: new Date(endMs),
+      ...toEventRange(raw),
       isAllDay: raw.all_day,
       status: 'confirmed',
       location: raw.location || undefined,
@@ -419,33 +428,37 @@ export class TimeTreeAdapter implements CalendarAdapter {
 }
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/** その時刻が属する JST の暦日の 0:00 */
+function jstMidnight(ms: number): number {
+  return Math.floor((ms + JST_OFFSET_MS) / ONE_DAY_MS) * ONE_DAY_MS - JST_OFFSET_MS;
+}
 
 /**
- * TimeTree all-day `end_at` の包含/排他解釈を内部表現 (exclusive 翌日0時) に正規化する。
+ * TimeTree の終日予定を内部表現に変換する (ADR-011)。
  *
- * TimeTree 実観測 (ADR-011 §Context):
- * - 単日終日:        `end_at = start_at + 24h` (= 翌日0時 JST、exclusive、Google と整合)
- * - 2日間終日:       `end_at = start_at + 24h` (= 最終日0時 JST、**単日と raw 値が同一**)
- * - N日間終日 (N>=3): `end_at = start_at + (N-1)*24h` (= 最終日0時 JST、inclusive)
- *
- * Google Calendar の `end.date` は exclusive のため、N>=3 の inclusive をそのまま渡すと
- * 1日不足する不具合 (ユーザー報告: 1〜3日終日 → Google 1〜2日表示) が発生する。
- * ADR-008 で「スコープ外」として残されていた懸念事項を、N>=3 範囲で解消する。
- *
- * 既知の制限:
- * - 2日間終日 (raw diff=24h) は単日終日と raw 値が同一のため、本関数では判別不能
- *   → 単日扱い (= Google で1日のみ表示) になる。2日間ケースの実機観測は別 Issue で
- *
- * 判定ロジック (副作用最小化):
- * - 異常入力 (NaN / Infinity / 負値): 触らない (silent normalization 防止、呼出側で要観測)
- * - 48h 未満は単日 / 2日間 / 時間指定相当 → 触らない
- * - 24h 刻みでない (時間指定混入や TimeTree 仕様外) → 触らない
- * - 48h 以上かつ 24h 刻み → inclusive 最終日0時とみなし +24h 加算
+ * TimeTree は start_at / end_at とも UTC 0:00 で、end_at は最終日 (inclusive)。
+ * 内部表現は Google と同じく、開始日の JST 0:00 から最終日の翌日 0:00 (exclusive)。
  */
-export function normalizeAllDayEnd(startMs: number, endMs: number): number {
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return endMs;
-  const diff = endMs - startMs;
-  if (diff < 2 * ONE_DAY_MS) return endMs;
-  if (diff % ONE_DAY_MS !== 0) return endMs;
-  return endMs + ONE_DAY_MS;
+export function toAllDayRange(startMs: number, endMs: number): { start: Date; end: Date } {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    return { start: new Date(startMs), end: new Date(NaN) };
+  }
+  const start = jstMidnight(startMs);
+  const lastDay = Math.max(jstMidnight(endMs), start);
+  return { start: new Date(start), end: new Date(lastDay + ONE_DAY_MS) };
+}
+
+/** toAllDayRange の逆変換 */
+export function toTimeTreeAllDayRange(start: Date, end: Date): { startAt: number; endAt: number } {
+  const startAt = jstMidnight(start.getTime()) + JST_OFFSET_MS;
+  const endAt = jstMidnight(end.getTime() - 1) + JST_OFFSET_MS;
+  return { startAt, endAt: Math.max(endAt, startAt) };
+}
+
+function toEventRange(raw: TimeTreeRawEvent): { start: Date; end: Date } {
+  return raw.all_day
+    ? toAllDayRange(raw.start_at, raw.end_at)
+    : { start: new Date(raw.start_at), end: new Date(raw.end_at) };
 }
